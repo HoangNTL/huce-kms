@@ -75,6 +75,38 @@ class RAGService:
             score_threshold=score_threshold,
         )
 
+    @staticmethod
+    def prune_context_chunks(
+        chunks: list[SearchResultItem],
+        *,
+        enabled: bool | None = None,
+        score_ratio: float | None = None,
+        min_chunks: int | None = None,
+    ) -> list[SearchResultItem]:
+        """Optionally prune weak tail chunks using a relative threshold (top1.score * ratio).
+
+        Always preserves at least `min_chunks` (default 3) and any chunk from the same
+        document adjacent to `top1` (protects split tables/schedules). Disabled by default.
+        """
+        is_enabled = settings.ENABLE_DYNAMIC_CONTEXT_PRUNING if enabled is None else enabled
+        keep_min = settings.DYNAMIC_PRUNING_MIN_CHUNKS if min_chunks is None else max(1, min_chunks)
+        ratio = settings.DYNAMIC_PRUNING_SCORE_RATIO if score_ratio is None else score_ratio
+
+        if not is_enabled or len(chunks) <= keep_min:
+            return chunks
+
+        top1 = chunks[0]
+        threshold = top1.score * ratio
+        pruned: list[SearchResultItem] = []
+        for idx, chunk in enumerate(chunks):
+            is_adjacent_to_top1 = (
+                chunk.document_id == top1.document_id
+                and abs(chunk.chunk_index - top1.chunk_index) <= 1
+            )
+            if idx < keep_min or chunk.score >= threshold or is_adjacent_to_top1:
+                pruned.append(chunk)
+        return pruned
+
     def _build_context_and_sources(
         self, chunks: list[SearchResultItem]
     ) -> tuple[str, list[CitationSource]]:
@@ -149,7 +181,8 @@ class RAGService:
                 total_sources=0,
             )
 
-        # 3. Build augmented prompt
+        # 3. Optional dynamic context pruning & build augmented prompt
+        chunks = self.prune_context_chunks(chunks)
         context_str, sources = self._build_context_and_sources(chunks)
         augmented_prompt = f"User Question: {query}\n\nInstitutional Context Excerpts:\n{context_str}\n\nPlease provide a clear, accurate answer referencing the documents above."
 
@@ -207,6 +240,7 @@ class RAGService:
             yield "data: [DONE]\n\n"
             return
 
+        chunks = self.prune_context_chunks(chunks)
         context_str, sources = self._build_context_and_sources(chunks)
         augmented_prompt = f"User Question: {query}\n\nInstitutional Context Excerpts:\n{context_str}\n\nPlease provide a clear, accurate answer referencing the documents above."
 

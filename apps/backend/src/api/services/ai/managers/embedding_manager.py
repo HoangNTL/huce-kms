@@ -1,6 +1,8 @@
 import asyncio
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
 import logging
+import time
 from typing import TypeVar
 
 from api.core.config import settings
@@ -46,9 +48,18 @@ class EmbeddingManager:
         canonical_provider_name: str | None = None,
         expected_dimension: int = settings.VECTOR_DIMENSION,
         max_retries: int = 5,
+        cache_enabled: bool = settings.QUERY_EMBEDDING_CACHE_ENABLED,
+        cache_max_size: int = settings.QUERY_EMBEDDING_CACHE_MAX_SIZE,
+        cache_ttl_seconds: float = settings.QUERY_EMBEDDING_CACHE_TTL_SECONDS,
     ):
         self.expected_dimension = expected_dimension
         self.max_retries = max_retries
+        self._cache_enabled = bool(cache_enabled)
+        self._cache_max_size = max(1, int(cache_max_size))
+        self._cache_ttl_seconds = max(0.0, float(cache_ttl_seconds))
+        self._query_cache: OrderedDict[tuple[str, str], tuple[float, list[float]]] = OrderedDict()
+        self.cache_hits: int = 0
+        self.cache_misses: int = 0
         self.canonical_name = (
             canonical_provider_name
             or getattr(settings, "EMBEDDING_PROVIDER", "gemini")
@@ -169,9 +180,48 @@ class EmbeddingManager:
 
         raise AssertionError("Unreachable: _run_with_retry always returns or raises")
 
+    @staticmethod
+    def _normalize_query_key(query: str) -> str:
+        """Normalize query for cache lookup: strip, collapse spaces, casefold while preserving diacritics."""
+        return " ".join(query.strip().split()).casefold()
+
+    def get_cache_stats(self) -> dict[str, int | float]:
+        """Return query embedding cache hit/miss counters and hit rate."""
+        total = self.cache_hits + self.cache_misses
+        return {
+            "hits": self.cache_hits,
+            "misses": self.cache_misses,
+            "size": len(self._query_cache),
+            "hit_rate": round(self.cache_hits / total, 4) if total else 0.0,
+        }
+
+    def clear_query_cache(self) -> None:
+        """Clear in-memory query embedding cache and reset hit/miss counters."""
+        self._query_cache.clear()
+        self.cache_hits = 0
+        self.cache_misses = 0
+
     async def embed_query(self, query: str) -> list[float]:
-        """Generate embedding vector for a single search query with resilience."""
+        """Generate embedding vector for a single search query with resilience and optional LRU+TTL cache."""
         provider = self._ensure_provider_ready()
+        cache_key = (provider.model_name, self._normalize_query_key(query))
+
+        if self._cache_enabled and self._cache_ttl_seconds > 0:
+            cached = self._query_cache.get(cache_key)
+            if cached is not None:
+                ts, vec = cached
+                if (time.monotonic() - ts) < self._cache_ttl_seconds:
+                    self._query_cache.move_to_end(cache_key)
+                    self.cache_hits += 1
+                    logger.debug(
+                        "Query embedding cache HIT (model=%s, hits=%d, misses=%d)",
+                        provider.model_name,
+                        self.cache_hits,
+                        self.cache_misses,
+                    )
+                    return list(vec)
+                self._query_cache.pop(cache_key, None)
+            self.cache_misses += 1
 
         async def _op() -> list[float]:
             vec = await provider.embed_query(query)
@@ -181,12 +231,20 @@ class EmbeddingManager:
                 )
             return vec
 
-        return await self._run_with_retry(
+        result_vec = await self._run_with_retry(
             _op,
             provider_name=provider.provider_name,
             context_label="query",
             base_backoff_seconds=3.0,
         )
+
+        if self._cache_enabled and self._cache_ttl_seconds > 0:
+            self._query_cache[cache_key] = (time.monotonic(), list(result_vec))
+            self._query_cache.move_to_end(cache_key)
+            while len(self._query_cache) > self._cache_max_size:
+                self._query_cache.popitem(last=False)
+
+        return list(result_vec)
 
     async def embed_texts(
         self,

@@ -91,6 +91,14 @@ class Settings(BaseSettings):
     PREAMBLE_RRF_FACTOR: float = 0.85
     TOC_RRF_FACTOR: float = 0.35
 
+    # Cost Optimization Controls (Query Embedding Cache & Opt-in Dynamic Context Pruning)
+    QUERY_EMBEDDING_CACHE_ENABLED: bool = True
+    QUERY_EMBEDDING_CACHE_MAX_SIZE: int = 512
+    QUERY_EMBEDDING_CACHE_TTL_SECONDS: float = 1800.0
+    ENABLE_DYNAMIC_CONTEXT_PRUNING: bool = False
+    DYNAMIC_PRUNING_SCORE_RATIO: float = 0.80
+    DYNAMIC_PRUNING_MIN_CHUNKS: int = 3
+
     # Object Storage (MinIO / S3 compatible)
     STORAGE_BACKEND: str = "minio"  # "minio" or "local"
     MINIO_ENDPOINT: str = "localhost:9000"
