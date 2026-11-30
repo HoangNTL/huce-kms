@@ -1,10 +1,26 @@
+export interface CitationMetadata {
+  doc_number?: string
+  issued_date?: string
+  is_deprecated?: boolean
+  cohorts?: string[]
+  academic_years?: string[]
+  years?: string[]
+  chunk_type?: string
+  [key: string]: unknown
+}
+
 export interface Citation {
   document_id: number | string
   title: string
   page_number: number
+  page_start?: number | null
+  page_end?: number | null
   chunk_index: number
   score: number
+  context?: string | null
+  metadata?: CitationMetadata
   snippet: string
+  content?: string | null
 }
 
 export interface ChatMessage {

@@ -16,6 +16,7 @@ from api.services.rag.patterns import (
     expand_abbreviations_for_embedding,
     extract_scope_metadata,
     get_abbreviation_expansions,
+    normalize_query,
 )
 from api.services.rag.vector_store import QdrantVectorStore
 
@@ -202,6 +203,29 @@ class HybridRetriever:
             )
         )
 
+    @staticmethod
+    def _query_requests_postgrad(query: str) -> bool:
+        """Return True when the user explicitly asks about Master's or PhD regulations."""
+        if not query:
+            return False
+        q_lower = query.lower()
+        return bool(
+            re.search(
+                r"\b(?:tiến\s*sĩ|tien\s*si|thạc\s*sĩ|thac\s*si|nghiên\s*cứu\s*sinh|ncs|"
+                r"luận\s*án|luan\s*an|luận\s*văn|luan\s*van|cao\s*học|cao\s*hoc|"
+                r"sau\s*đại\s*học|sau\s*dai\s*hoc|771|379|566|377|phd|master)\b",
+                q_lower,
+            )
+        )
+
+    @staticmethod
+    def _is_postgrad_item(item: SearchResultItem) -> bool:
+        """Return True when the chunk belongs to a Master's or PhD regulation document."""
+        title_low = (item.title or "").lower()
+        return bool(
+            re.search(r"\b(?:tiến\s*sĩ|tien\s*si|thạc\s*sĩ|thac\s*si|sau\s*đại\s*học)\b", title_low)
+        )
+
     @classmethod
     def fuse_hybrid_results(
         cls,
@@ -216,6 +240,7 @@ class HybridRetriever:
         appendix_form_factor: float | None = None,
         preamble_factor: float | None = None,
         toc_factor: float | None = None,
+        postgrad_factor: float | None = None,
     ) -> list[SearchResultItem]:
         """Fuse Qdrant dense results and PostgreSQL lexical matches using Reciprocal Rank Fusion (RRF)."""
         q_scope = extract_scope_metadata(query) if query else {}
@@ -226,14 +251,19 @@ class HybridRetriever:
         form_mult = settings.APPENDIX_FORM_RRF_FACTOR if appendix_form_factor is None else appendix_form_factor
         preamble_mult = settings.PREAMBLE_RRF_FACTOR if preamble_factor is None else preamble_factor
         toc_mult = settings.TOC_RRF_FACTOR if toc_factor is None else toc_factor
+        postgrad_mult = settings.POSTGRAD_RRF_FACTOR if postgrad_factor is None else postgrad_factor
         wants_form = cls._query_requests_form(query)
+        wants_postgrad = cls._query_requests_postgrad(query)
 
         has_special_types = any(
-            isinstance(it.metadata, dict)
-            and (
-                it.metadata.get("is_deprecated")
-                or it.metadata.get("chunk_type") in ("appendix_form", "toc", "preamble")
+            (
+                isinstance(it.metadata, dict)
+                and (
+                    it.metadata.get("is_deprecated")
+                    or it.metadata.get("chunk_type") in ("appendix_form", "toc", "preamble")
+                )
             )
+            or (bool(query) and not wants_postgrad and cls._is_postgrad_item(it))
             for it in dense_items
         )
         if not lexical_rows and not (q_cohorts or q_ays or q_years) and not has_special_types:
@@ -246,6 +276,7 @@ class HybridRetriever:
             entries[key] = {
                 "item": item,
                 "rrf": dense_weight / (rrf_k + rank),
+                "dense_rank": rank,
                 "dense_score": item.score,
                 "lexical_rank": None,
                 "exact_match": False,
@@ -310,17 +341,21 @@ class HybridRetriever:
             entries[key] = {
                 "item": lex_item,
                 "rrf": lexical_weight / (rrf_k + rank) + (0.005 if exact_match else 0.0),
+                "dense_rank": None,
                 "dense_score": None,
                 "lexical_rank": rank,
                 "exact_match": exact_match,
                 "source": "lexical",
             }
 
+        has_non_postgrad = any(not cls._is_postgrad_item(e["item"]) for e in entries.values())
+
         for entry in entries.values():
             item = entry["item"]
             scope_delta = cls._compute_scope_rrf_delta(item, q_cohorts, q_ays, q_years)
             entry["rrf"] += scope_delta
             entry["scope_delta"] = scope_delta
+            penalties: list[str] = []
 
             meta = item.metadata if isinstance(item.metadata, dict) else {}
             is_dep = bool(meta.get("is_deprecated"))
@@ -330,13 +365,23 @@ class HybridRetriever:
             if is_dep and not cls._query_requests_deprecated(query, item):
                 entry["rrf"] *= dep_mult
                 entry["deprecated_penalized"] = True
+                penalties.append(f"deprecated*{dep_mult}")
 
             if ctype == "toc":
                 entry["rrf"] *= toc_mult
+                penalties.append(f"toc*{toc_mult}")
             elif ctype == "appendix_form" and not wants_form:
                 entry["rrf"] *= form_mult
+                penalties.append(f"appendix_form*{form_mult}")
             elif ctype == "preamble":
                 entry["rrf"] *= preamble_mult
+                penalties.append(f"preamble*{preamble_mult}")
+
+            if query and not wants_postgrad and has_non_postgrad and cls._is_postgrad_item(item):
+                entry["rrf"] *= postgrad_mult
+                penalties.append(f"postgrad*{postgrad_mult}")
+
+            entry["penalties"] = penalties
 
         ranked = sorted(entries.values(), key=lambda e: e["rrf"], reverse=True)
         fused: list[SearchResultItem] = []
@@ -344,6 +389,15 @@ class HybridRetriever:
             item: SearchResultItem = entry["item"]
             meta = dict(item.metadata) if isinstance(item.metadata, dict) else {}
             meta["retrieval_source"] = entry["source"]
+            meta["retrieval_trace"] = {
+                "source": entry["source"],
+                "dense_rank": entry.get("dense_rank"),
+                "lexical_rank": entry.get("lexical_rank"),
+                "rrf_score": round(float(entry["rrf"]), 6),
+                "scope_delta": round(float(entry["scope_delta"]), 6),
+                "exact_match": bool(entry.get("exact_match")),
+                "penalties": entry.get("penalties", []),
+            }
             if entry["source"] == "hybrid" and entry["dense_score"] is not None:
                 boost = 0.08 if entry["exact_match"] else 0.05
                 adjusted_score = min(0.99, round(float(entry["dense_score"]) + boost, 4))
@@ -379,6 +433,95 @@ class HybridRetriever:
                 preferred.append(item)
         return (preferred + secondary)[:top_k]
 
+    async def expand_adjacent_chunks(
+        self,
+        items: list[SearchResultItem],
+        *,
+        max_extra: int | None = None,
+    ) -> list[SearchResultItem]:
+        """Fetch missing next/previous sibling chunks for top retrieved procedural/article chunks."""
+        extra_budget = settings.ADJACENT_EXPANSION_MAX_EXTRA if max_extra is None else max_extra
+        if not items or extra_budget <= 0:
+            return items
+
+        existing_keys = {(it.document_id, it.chunk_index) for it in items}
+        existing_ids = {it.id for it in items}
+        candidate_pairs: list[tuple[UUID, int]] = []
+
+        # Prioritize expanding chunk_index + 1 (and - 1 for multi-article regulations) of top-2 hits
+        for anchor in items[:2]:
+            meta = anchor.metadata if isinstance(anchor.metadata, dict) else {}
+            if meta.get("is_deprecated") or meta.get("chunk_type") in ("toc", "preamble"):
+                continue
+            for delta in (1, -1):
+                neighbor_idx = anchor.chunk_index + delta
+                if neighbor_idx >= 0 and (anchor.document_id, neighbor_idx) not in existing_keys:
+                    pair = (anchor.document_id, neighbor_idx)
+                    if pair not in candidate_pairs:
+                        candidate_pairs.append(pair)
+
+        if not candidate_pairs:
+            return items
+
+        try:
+            if self.chunk_repo is not None:
+                rows = await self.chunk_repo.get_adjacent_chunks(candidate_pairs[: extra_budget * 2])
+            else:
+                async with async_session_factory() as session:
+                    repo = DocumentChunkRepository(session)
+                    rows = await repo.get_adjacent_chunks(candidate_pairs[: extra_budget * 2])
+        except Exception as exc:
+            logger.warning("Adjacent chunk expansion unavailable: %s", exc)
+            return items
+
+        anchor_by_doc: dict[UUID, SearchResultItem] = {}
+        for it in items[:2]:
+            anchor_by_doc.setdefault(it.document_id, it)
+
+        # Preserve candidate_pairs priority order (top1 +1, top1 -1, top2 +1, top2 -1)
+        row_map = {(row["document_id"], int(row["chunk_index"])): row for row in rows}
+        added: list[SearchResultItem] = []
+        for pair in candidate_pairs:
+            if len(added) >= extra_budget:
+                break
+            row = row_map.get(pair)
+            if not row or str(row["id"]) in existing_ids:
+                continue
+            meta = dict(row.get("metadata") or {})
+            if meta.get("chunk_type") in ("toc", "preamble", "appendix_form"):
+                continue
+            anchor = anchor_by_doc.get(pair[0])
+            base_score = anchor.score if anchor else 0.5
+            meta["retrieval_source"] = "adjacent"
+            meta["expanded_from_chunk_index"] = anchor.chunk_index if anchor else None
+            p_start = int(row.get("page_start") or row.get("page_number") or 1)
+            p_end = int(row.get("page_end") or p_start)
+            added.append(
+                SearchResultItem(
+                    id=str(row["id"]),
+                    document_id=row["document_id"],
+                    title=str(row.get("title") or ""),
+                    category_id=row.get("category_id"),
+                    page_number=p_start,
+                    page_start=p_start,
+                    page_end=p_end,
+                    chunk_index=int(row.get("chunk_index") or 0),
+                    score=round(max(0.01, base_score - 0.02), 4),
+                    context=row.get("context"),
+                    metadata=meta,
+                    content=str(row.get("content") or ""),
+                )
+            )
+            existing_ids.add(str(row["id"]))
+
+        if added:
+            logger.debug(
+                "Adjacent expansion added %d neighbor chunk(s): %s",
+                len(added),
+                [(a.title[:30], a.chunk_index) for a in added],
+            )
+        return [*items, *added]
+
     async def search(
         self,
         query: str,
@@ -387,12 +530,13 @@ class HybridRetriever:
         score_threshold: float | None = 0.4,
     ) -> list[SearchResultItem]:
         """Perform Hybrid Search (Qdrant Dense + PostgreSQL FTS + RRF Fusion) with language prioritization."""
-        query_lang = detect_language(query)
+        clean_query = normalize_query(query)
+        query_lang = detect_language(clean_query)
         fetch_limit = max(top_k * 3, 15) if self.enable_hybrid else (max(top_k * 2, 10) if query_lang else top_k)
 
         dense_items, lexical_rows = await asyncio.gather(
-            self._search_dense(query, category_id, fetch_limit, score_threshold),
-            self._search_lexical(query, category_id, fetch_limit),
+            self._search_dense(clean_query, category_id, fetch_limit, score_threshold),
+            self._search_lexical(clean_query, category_id, fetch_limit),
         )
-        fused = self.fuse_hybrid_results(dense_items, lexical_rows, query=query)
+        fused = self.fuse_hybrid_results(dense_items, lexical_rows, query=clean_query)
         return self._prioritize_by_language(fused, query_lang, top_k)

@@ -90,6 +90,13 @@ class Settings(BaseSettings):
     APPENDIX_FORM_RRF_FACTOR: float = 0.72
     PREAMBLE_RRF_FACTOR: float = 0.40
     TOC_RRF_FACTOR: float = 0.35
+    POSTGRAD_RRF_FACTOR: float = 0.78
+
+    # Context Construction & Multi-Turn Controls
+    ENABLE_ADJACENT_CHUNK_EXPANSION: bool = True
+    ADJACENT_EXPANSION_MAX_EXTRA: int = 2
+    RAG_MAX_CONTEXT_CHARS: int = 12000
+    RAG_MAX_HISTORY_TURNS: int = 6
 
     # Cost Optimization Controls (Query Embedding Cache & Opt-in Dynamic Context Pruning)
     QUERY_EMBEDDING_CACHE_ENABLED: bool = True

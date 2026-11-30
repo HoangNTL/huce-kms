@@ -1,14 +1,17 @@
 "use client"
 
 import * as React from "react"
-import { Sparkles, BookOpen } from "lucide-react"
+import { Sparkles } from "lucide-react"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { LoadingSpinner } from "@/components/shared/loading-spinner"
 import {
   ChatComposer,
-  CitationBadge,
+  CitationDetailModal,
+  CitationList,
   FeedbackButtons,
+  MarkdownContent,
   useRAGStream,
+  type Citation,
 } from "@/features/chat"
 import { cn } from "@/lib/utils"
 
@@ -21,6 +24,7 @@ export default function ChatDetailPage({ params }: ChatDetailPageProps) {
   const threadId = resolvedParams.id
   const { messages, isLoading, sendMessage } = useRAGStream(threadId)
   const messagesEndRef = React.useRef<HTMLDivElement>(null)
+  const [activeCitation, setActiveCitation] = React.useState<Citation | null>(null)
 
   // Check and consume initial pending query if redirected from new chat page
   const hasTriggeredInitial = React.useRef(false)
@@ -58,7 +62,7 @@ export default function ChatDetailPage({ params }: ChatDetailPageProps) {
       <div className="flex-1 space-y-6 overflow-y-auto pb-6">
         {messages.length === 0 ? (
           <div className="flex h-64 flex-col items-center justify-center gap-2 text-center text-xs text-muted">
-            <p className="font-medium text-heading text-sm">Bắt đầu phiên hỏi đáp</p>
+            <p className="text-sm font-medium text-heading">Bắt đầu phiên hỏi đáp</p>
             <p className="text-xs text-muted">Nhập câu hỏi bên dưới để tra cứu thông tin nhanh chóng.</p>
           </div>
         ) : (
@@ -82,10 +86,10 @@ export default function ChatDetailPage({ params }: ChatDetailPageProps) {
               {/* Bubble */}
               <div
                 className={cn(
-                  "max-w-[85%] rounded-2xl p-4 shadow-xs",
+                  "max-w-[88%] rounded-2xl p-4 shadow-xs sm:p-5",
                   msg.role === "user"
                     ? "rounded-tr-xs bg-brand-primary text-white"
-                    : "space-y-3 rounded-tl-xs border border-border bg-surface text-heading"
+                    : "w-full space-y-3 rounded-tl-xs border border-border bg-surface text-heading"
                 )}
               >
                 {/* Content or Loader */}
@@ -95,34 +99,36 @@ export default function ChatDetailPage({ params }: ChatDetailPageProps) {
                     label="Đang đối chứng tài liệu và suy luận câu trả lời..."
                     className="justify-start text-xs text-slate-500"
                   />
+                ) : msg.role === "assistant" ? (
+                  <MarkdownContent
+                    content={msg.content}
+                    citations={msg.citations}
+                    onCitationClick={(idx) => {
+                      const target = msg.citations?.[idx]
+                      if (target) setActiveCitation(target)
+                    }}
+                  />
                 ) : (
                   <div className="text-xs leading-relaxed whitespace-pre-wrap sm:text-sm">
                     {msg.content}
                   </div>
                 )}
 
-                {/* Citations badges for assistant */}
-                {msg.citations && msg.citations.length > 0 && (
-                  <div className="border-t border-border/50 pt-2">
-                    <p className="mb-1.5 flex items-center gap-1 text-2xs font-semibold text-brand-primary">
-                      <BookOpen className="h-3 w-3" />
-                      <span>Tài liệu đối chứng đã tham chiếu:</span>
-                    </p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {msg.citations.map((cite, idx) => (
-                        <CitationBadge
-                          key={cite.chunk_index !== undefined ? cite.chunk_index : idx}
-                          citation={cite}
-                          index={idx}
-                        />
-                      ))}
-                    </div>
-                  </div>
+                {/* Structured Source Cards for assistant */}
+                {msg.role === "assistant" && msg.citations && msg.citations.length > 0 && (
+                  <CitationList
+                    citations={msg.citations}
+                    answerContent={msg.content}
+                    onSelectCitation={(idx) => {
+                      const target = msg.citations?.[idx]
+                      if (target) setActiveCitation(target)
+                    }}
+                  />
                 )}
 
                 {/* Assistant actions: Copy, Feedback */}
                 {msg.role === "assistant" && msg.content && (
-                  <div className="flex items-center justify-between border-t border-border/30 pt-1">
+                  <div className="flex items-center justify-between border-t border-border/30 pt-2">
                     <span className="text-3xs text-muted">{msg.created_at}</span>
                     <FeedbackButtons messageId={msg.id} contentToCopy={msg.content} />
                   </div>
@@ -133,6 +139,15 @@ export default function ChatDetailPage({ params }: ChatDetailPageProps) {
         )}
         <div ref={messagesEndRef} />
       </div>
+
+      {/* Shared Citation Detail Modal */}
+      <CitationDetailModal
+        citation={activeCitation}
+        open={activeCitation !== null}
+        onOpenChange={(open) => {
+          if (!open) setActiveCitation(null)
+        }}
+      />
 
       {/* Input Composer */}
       <div className="sticky bottom-4 w-full pt-4">

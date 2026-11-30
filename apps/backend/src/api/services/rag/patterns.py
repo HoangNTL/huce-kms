@@ -1,6 +1,7 @@
 """Shared structural & heading regex patterns for Vietnamese/English academic documents."""
 
 import re
+import unicodedata
 
 CHAPTER_PATTERN = re.compile(
     r"^(?:CHƯƠNG|Chương)\s+([IVXLCDM\d]+)(?:\s*[:.\-]\s*(.*))?$", re.MULTILINE
@@ -222,6 +223,20 @@ HUCE_ABBREVIATIONS: dict[str, str] = {
     "đhcq": "Đại học chính quy",
     "gdtc": "Giáo dục thể chất",
     "gdqp": "Giáo dục quốc phòng và an ninh",
+    # Common unaccented / chat-style Vietnamese abbreviations
+    "dhxdhn": "Trường Đại học Xây dựng Hà Nội",
+    "dhxd": "Trường Đại học Xây dựng",
+    "bgddt": "Bộ Giáo dục và Đào tạo",
+    "qldt": "Quản lý đào tạo",
+    "ktdbcl": "Khảo thí và Đảm bảo chất lượng",
+    "datn": "Đồ án tốt nghiệp",
+    "ctdt": "Chương trình đào tạo",
+    "cdr": "Chuẩn đầu ra",
+    "dtbtl": "Điểm trung bình tích lũy",
+    "dtbhk": "Điểm trung bình học kỳ",
+    "drl": "Điểm rèn luyện",
+    "dhcq": "Đại học chính quy",
+    "gpa": "Điểm trung bình chung học tập",
 }
 
 _ABBR_SORTED_KEYS = sorted(HUCE_ABBREVIATIONS.keys(), key=len, reverse=True)
@@ -231,6 +246,15 @@ _ABBR_MATCH_RE = re.compile(
     + r")(?![A-Za-zÀ-ỹĐđ0-9])",
     re.IGNORECASE,
 )
+
+
+def normalize_query(query: str) -> str:
+    """Normalize user query: Unicode NFC, strip zero-width/control chars, collapse whitespace."""
+    if not query:
+        return ""
+    cleaned = unicodedata.normalize("NFC", query)
+    cleaned = re.sub(r"[\u200b-\u200d\ufeff\u00ad]", "", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 def expand_abbreviations_for_embedding(query: str) -> str:

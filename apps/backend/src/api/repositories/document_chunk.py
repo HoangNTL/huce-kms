@@ -3,7 +3,7 @@ import re
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import case, delete, func, literal, select
+from sqlalchemy import and_, case, delete, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.constants.enums import DocumentStatus
@@ -14,7 +14,7 @@ from api.repositories.base import BaseRepository
 _TOKEN_RE = re.compile(r"[a-z0-9à-ỹ]+")
 _DOC_CODE_RE = re.compile(r"\b\d{1,5}/[a-z0-9à-ỹ\-]{2,20}\b", re.IGNORECASE)
 _DECISION_NO_RE = re.compile(
-    r"\b(qđ|quyết\s+định|thông\s+tư|nghị\s+định)\s*(?:số\s*)?(\d{1,5})\b",
+    r"\b(qđ|qd|quyết\s+định|quyet\s+dinh|thông\s+tư|thong\s+tu|nghị\s+định|nghi\s+dinh)\s*(?:số\s*|so\s*)?(\d{1,5})\b",
     re.IGNORECASE,
 )
 _ARTICLE_REF_RE = re.compile(r"\b(điều\s+\d+|khoản\s+\d+|chương\s+[ivxlcdm\d]+)\b", re.IGNORECASE)
@@ -25,7 +25,8 @@ _LEXICAL_STOPWORDS = frozenset({
     "trong", "về", "cho", "với", "được", "theo", "tại", "bao", "nhiêu", "khi",
     "để", "từ", "hay", "hoặc", "bị", "một", "này", "kia", "đó", "nếu", "thì",
     "sao", "vì", "do", "bởi", "mà", "nhưng", "tôi", "em", "mình", "bạn", "hỏi",
-    "xin", "cho", "biết", "nhé", "ạ", "ơi", "vậy", "đến", "trên", "dưới",
+    "xin", "biết", "nhé", "ạ", "ơi", "vậy", "đến", "trên", "dưới", "cần",
+    "bn", "ak", "ạk", "ko", "dc", "đc", "vs", "voi", "nha", "nhỉ", "la", "can",
     "the", "is", "are", "was", "were", "what", "how", "when", "where", "who",
     "of", "in", "for", "to", "and", "or", "a", "an", "on", "at", "by", "with",
 })
@@ -112,6 +113,64 @@ class DocumentChunkRepository(BaseRepository[DocumentChunk]):
         result = await self.session.execute(stmt)
         await self.session.flush()
         return result.rowcount or 0
+
+    async def get_adjacent_chunks(
+        self, pairs: Sequence[tuple[UUID, int]]
+    ) -> list[dict[str, Any]]:
+        """Fetch specific (document_id, chunk_index) neighbor chunks from active indexed documents."""
+        unique_pairs = list(dict.fromkeys((doc_id, idx) for doc_id, idx in pairs if idx >= 0))
+        if not unique_pairs:
+            return []
+
+        conditions = [
+            and_(DocumentChunk.document_id == doc_id, DocumentChunk.chunk_index == idx)
+            for doc_id, idx in unique_pairs
+        ]
+        stmt = (
+            select(
+                DocumentChunk.id,
+                DocumentChunk.document_id,
+                Document.title,
+                Document.category_id,
+                Document.is_deprecated,
+                DocumentChunk.page_number,
+                DocumentChunk.page_start,
+                DocumentChunk.page_end,
+                DocumentChunk.chunk_index,
+                DocumentChunk.context,
+                DocumentChunk.chunk_metadata,
+                DocumentChunk.content,
+            )
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(
+                Document.deleted_at.is_(None),
+                Document.status == DocumentStatus.INDEXED,
+                or_(*conditions),
+            )
+            .order_by(DocumentChunk.document_id.asc(), DocumentChunk.chunk_index.asc())
+        )
+        result = await self.session.execute(stmt)
+        rows = result.mappings().all()
+
+        return [
+            {
+                "id": str(row["id"]),
+                "document_id": row["document_id"],
+                "title": str(row["title"] or ""),
+                "category_id": row["category_id"],
+                "page_number": int(row["page_number"] or 1),
+                "page_start": int(row["page_start"] or row["page_number"] or 1),
+                "page_end": int(row["page_end"] or row["page_start"] or row["page_number"] or 1),
+                "chunk_index": int(row["chunk_index"] or 0),
+                "context": str(row["context"] or "").strip() or None,
+                "metadata": {
+                    **(dict(row["chunk_metadata"]) if isinstance(row["chunk_metadata"], dict) else {}),
+                    "is_deprecated": bool(row["is_deprecated"]),
+                },
+                "content": str(row["content"] or ""),
+            }
+            for row in rows
+        ]
 
     async def _query_fts(
         self,

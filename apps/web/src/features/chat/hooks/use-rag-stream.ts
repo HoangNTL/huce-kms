@@ -83,11 +83,20 @@ export function useRAGStream(threadId: string) {
         ...(t ? { Authorization: `Bearer ${t}` } : {}),
       })
 
+      const recentHistory = messages
+        .filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim().length > 0)
+        .slice(-6)
+        .map((m) => ({
+          role: m.role as "user" | "assistant",
+          content: m.content.slice(0, 1500),
+        }))
+
       const reqBody = JSON.stringify({
         query: trimmed,
         category_id: categoryId || null,
         top_k: 5,
         temperature: 0.3,
+        history: recentHistory,
       })
 
       try {

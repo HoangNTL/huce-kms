@@ -90,6 +90,7 @@ async def query_rag(
         category_id=payload.category_id,
         top_k=payload.top_k,
         temperature=payload.temperature,
+        history=payload.history,
     )
     return BaseResponse(
         code="QUERY_ANSWERED",
@@ -113,6 +114,7 @@ async def stream_rag(
             category_id=payload.category_id,
             top_k=payload.top_k,
             temperature=payload.temperature,
+            history=payload.history,
         ),
         media_type="text/event-stream",
         headers={

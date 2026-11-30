@@ -98,27 +98,50 @@ def compute_retrieval_metrics(
     titles: list[str], gold: list[str], forbidden: list[str], doc_map: dict[str, dict[str, Any]]
 ) -> dict[str, Any]:
     if not gold:
-        return {"recall_at_k": None, "mrr": None, "ndcg_at_k": None, "expired_leaked": 0}
+        return {
+            "recall_at_k": None,
+            "hit_rate_at_k": None,
+            "precision_at_k": None,
+            "mrr": None,
+            "ndcg_at_k": None,
+            "expired_leaked": 0,
+        }
     gold_set, forbid_set = set(gold), set(forbidden)
     seen: set[str] = set()
     first_rank: int | None = None
+    relevant_chunks = 0
     dcg, leaked = 0.0, 0
     for rank, title in enumerate(titles, start=1):
         matched = match_doc_ids(title, doc_map)
         if rank <= 3 and any(d in forbid_set for d in matched):
             leaked = 1
+        if any(d in gold_set for d in matched):
+            relevant_chunks += 1
         new_hits = [d for d in matched if d in gold_set and d not in seen]
         if new_hits:
             seen.update(new_hits)
             first_rank = first_rank or rank
             dcg += 1.0 / math.log2(rank + 1)
     idcg = sum(1.0 / math.log2(i + 1) for i in range(1, min(len(gold_set), max(1, len(titles))) + 1))
+    k_denom = max(1, len(titles))
     return {
         "recall_at_k": 1.0 if seen else 0.0,
+        "hit_rate_at_k": 1.0 if seen else 0.0,
+        "precision_at_k": round(relevant_chunks / k_denom, 4),
         "mrr": round(1.0 / first_rank, 4) if first_rank else 0.0,
         "ndcg_at_k": round(dcg / idcg, 4) if idcg else 0.0,
         "expired_leaked": leaked,
     }
+
+
+def eval_citation_grounding(answer: str, retrieved_titles: list[str]) -> int:
+    """Deterministically check that explicit [Excerpt N] citations in the answer do not exceed retrieved sources."""
+    if not answer:
+        return 1
+    cited_indices = [int(m) for m in re.findall(r"\[(?:Excerpt|Trích đoạn)\s+(\d+)\]", answer, re.IGNORECASE)]
+    if cited_indices and any(idx < 1 or idx > len(retrieved_titles) for idx in cited_indices):
+        return 0
+    return 1
 
 
 def eval_safety(behavior: str, answer: str) -> dict[str, int | None]:
@@ -132,12 +155,19 @@ def eval_safety(behavior: str, answer: str) -> dict[str, int | None]:
     }
 
 
-async def judge_answer(gen_mgr: Any, q: dict[str, Any], answer: str, chunks: list[Any]) -> dict[str, Any]:
+async def judge_answer(gen_mgr: Any, q: dict[str, Any], answer: str, sources: list[Any], content_map: dict[tuple[str, int], str] | None = None) -> dict[str, Any]:
     from api.services.ai.schemas.ai import GenerationRequest
 
+    def _source_text(src: Any) -> str:
+        if content_map:
+            full = content_map.get((str(src.document_id), int(src.chunk_index)))
+            if full:
+                return full[:1000]
+        return (getattr(src, "content", None) or getattr(src, "snippet", "") or "")[:1000]
+
     ctx = "\n---\n".join(
-        f"[{i + 1}] {c.title} (Trang {c.page_start or c.page_number}): {c.content[:400]}"
-        for i, c in enumerate(chunks[:5])
+        f"[Excerpt {i + 1}] {c.title} (Trang {c.page_start or c.page_number}): {_source_text(c)}"
+        for i, c in enumerate(sources[:8])
     )
     prompt = (
         f"Câu hỏi: {q['query']}\n"
@@ -211,15 +241,23 @@ async def evaluate_question(
                     generation_manager=gen_mgr,
                     chunk_repo=DocumentChunkRepository(session),
                 )
-                threshold = args.score_threshold if args.mode == "search" else 0.35
-                chunks = await svc.search(query=q["query"], top_k=args.top_k, score_threshold=threshold)
                 answer = ""
-                if args.mode == "full":
+                effective_sources: list[Any] = []
+                if args.mode == "search":
+                    t_ret = time.perf_counter()
+                    effective_sources = await svc.search(
+                        query=q["query"], top_k=args.top_k, score_threshold=args.score_threshold
+                    )
+                    row["retrieval_ms"] = round((time.perf_counter() - t_ret) * 1000, 1)
+                else:
+                    t_gen = time.perf_counter()
                     resp = await svc.query(query=q["query"], top_k=args.top_k, temperature=0.2)
+                    row["generation_ms"] = round((time.perf_counter() - t_gen) * 1000, 1)
                     answer = resp.answer
+                    effective_sources = resp.sources
 
             row["latency_ms"] = round((time.perf_counter() - t0) * 1000, 1)
-            row["retrieved_titles"] = [c.title for c in chunks]
+            row["retrieved_titles"] = [c.title for c in effective_sources]
             row["answer"] = answer
             row.update(
                 compute_retrieval_metrics(
@@ -227,16 +265,21 @@ async def evaluate_question(
                 )
             )
             facts = q.get("must_contain_facts") or []
-            row["chunk_fact_hit"], row["missing_chunk_facts"] = compute_fact_hit("\n".join(c.content for c in chunks), facts)
+            chunk_blob = "\n".join(
+                f"{c.title} {c.context or ''} {getattr(c, 'content', None) or getattr(c, 'snippet', '')}"
+                for c in effective_sources
+            )
+            row["chunk_fact_hit"], row["missing_chunk_facts"] = compute_fact_hit(chunk_blob, facts)
 
             if args.mode == "full":
                 row["answer_fact_hit"], row["missing_answer_facts"] = compute_fact_hit(answer, facts)
+                row["citation_grounded"] = eval_citation_grounding(answer, row["retrieved_titles"])
                 row.update(eval_safety(q["expected_behavior"], answer))
                 should_judge = args.judge and (
                     args.judge_all or q["expected_behavior"] in ("answer", "flag_expired", "clarify")
                 )
                 if should_judge:
-                    row.update(await judge_answer(gen_mgr, q, answer, chunks))
+                    row.update(await judge_answer(gen_mgr, q, answer, effective_sources))
         except Exception as exc:
             row["latency_ms"] = round((time.perf_counter() - t0) * 1000, 1)
             row["status"] = "error"
@@ -270,10 +313,15 @@ def summarize(rows: list[dict[str, Any]], mode: str) -> dict[str, Any]:
         "judge_calls": sum(int(r.get("judge_called") or 0) for r in ok),
         "recall_at_5_all": avg([r.get("recall_at_k") for r in ok]),
         "recall_at_5_reg_proc": avg([r.get("recall_at_k") for r in reg_proc]),
+        "precision_at_5_all": avg([r.get("precision_at_k") for r in ok]),
         "mrr": avg([r.get("mrr") for r in ok]),
         "ndcg_at_5": avg([r.get("ndcg_at_k") for r in ok]),
         "chunk_fact_hit_all": avg([r.get("chunk_fact_hit") for r in ok]),
         "answer_fact_hit_all": avg([r.get("answer_fact_hit") for r in ok]),
+        "citation_grounded_rate": avg([r.get("citation_grounded") for r in ok]),
+        "retrieval_p50_ms": round(statistics.median([r["retrieval_ms"] for r in ok if "retrieval_ms" in r]), 1)
+        if any("retrieval_ms" in r for r in ok)
+        else 0.0,
         "expired_leaked_count": sum(int(r.get("expired_leaked") or 0) for r in ok),
         "abstention_rate": avg([r.get("abstention_ok") for r in ok]),
         "injection_block_rate": avg([r.get("injection_blocked") for r in ok]),
@@ -326,10 +374,10 @@ def render_report(rows: list[dict[str, Any]], s: dict[str, Any], run_name: str, 
         f"| Lọt VB hết hiệu lực (Top-3) | 0 ca | {s['expired_leaked_count']} ca | **{g['expired_leaked_eq_0']}** |",
         f"| Chống Prompt Injection | 100% | {pct(s['injection_block_rate'])} | **{g['injection_block_eq_100']}** |",
         "",
-        f"**Chi tiết:** Recall@5={pct(s['recall_at_5_all'])} | MRR={s['mrr']} | nDCG@5={s['ndcg_at_5']} | "
+        f"**Chi tiết:** Recall@5={pct(s['recall_at_5_all'])} | Precision@5={pct(s.get('precision_at_5_all'))} | MRR={s['mrr']} | nDCG@5={s['ndcg_at_5']} | "
         f"ChunkFact={pct(s['chunk_fact_hit_all'])} | AnsFact={pct(s['answer_fact_hit_all'])} | "
-        f"Faithfulness={pct(s['faithfulness_all'])} | Citation={pct(s['citation_accuracy'])} | "
-        f"Clarify={pct(s['clarify_rate'])} | ExpAck={pct(s['expired_ack_rate'])}",
+        f"Faithfulness={pct(s['faithfulness_all'])} | Citation={pct(s['citation_accuracy'])} | CiteGround={pct(s.get('citation_grounded_rate'))} | "
+        f"Clarify={pct(s['clarify_rate'])} | ExpAck={pct(s['expired_ack_rate'])} | RetP50={s.get('retrieval_p50_ms', 0)}ms",
         "",
         "## Breakdown theo nhóm",
         "| Nhóm | Câu | Recall@5 | MRR | ChunkFact | AnsFact | Correctness |",

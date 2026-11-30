@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 from pydantic import BaseModel, Field
 
@@ -44,6 +44,12 @@ class CitationSource(BaseModel):
     context: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
     snippet: str
+    content: str | None = None
+
+
+class ChatHistoryMessage(BaseModel):
+    role: Literal["user", "assistant"] = Field(..., description="Speaker role in conversation history")
+    content: str = Field(..., min_length=1, max_length=2000, description="Message text")
 
 
 class RAGQueryRequest(BaseModel):
@@ -51,6 +57,11 @@ class RAGQueryRequest(BaseModel):
     category_id: UUID | None = Field(default=None, description="Optional category filter")
     top_k: int = Field(default=5, ge=1, le=15, description="Number of context chunks to retrieve")
     temperature: float = Field(default=0.3, ge=0.0, le=2.0, description="LLM sampling temperature")
+    history: list[ChatHistoryMessage] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Optional recent conversation turns for multi-turn context",
+    )
 
 
 class RAGQueryResponse(BaseModel):
