@@ -86,9 +86,9 @@ class Settings(BaseSettings):
     CHUNK_OVERLAP: int = 200
 
     # Retrieval Ranking Weights & Penalties
-    DEPRECATED_RRF_FACTOR: float = 0.6
+    DEPRECATED_RRF_FACTOR: float = 0.30
     APPENDIX_FORM_RRF_FACTOR: float = 0.72
-    PREAMBLE_RRF_FACTOR: float = 0.85
+    PREAMBLE_RRF_FACTOR: float = 0.40
     TOC_RRF_FACTOR: float = 0.35
 
     # Cost Optimization Controls (Query Embedding Cache & Opt-in Dynamic Context Pruning)

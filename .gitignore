@@ -21,3 +21,6 @@ __pycache__/
 node_modules/
 .next/
 out/
+
+# Benchmark outputs (generated locally per run)
+apps/backend/output/benchmark/
