@@ -25,6 +25,7 @@ import {
   DocumentSourceType,
   DocumentStatusBadge,
   DocumentEditModal,
+  DocumentReprocessDialog,
   documentService,
   type DocumentDetail,
   type DocumentChunk,
@@ -156,6 +157,7 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
   const [isEditModalOpen, setIsEditModalOpen] = React.useState(false)
   const [isLoading, setIsLoading] = React.useState(true)
   const [isProcessing, setIsProcessing] = React.useState(false)
+  const [isReprocessOpen, setIsReprocessOpen] = React.useState(false)
   const [searchTerm, setSearchTerm] = React.useState("")
   const [currentPage, setCurrentPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState(10)
@@ -234,24 +236,36 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
     }
   }, [loadDocumentDetail])
 
-  // Auto-refresh while document is still being processed in background
+  // Auto-refresh every 5s while document is still being processed in background (paused when tab is hidden)
+  const isDocInFlight =
+    doc?.status === DocumentStatus.PROCESSING || doc?.status === DocumentStatus.PENDING
+
   React.useEffect(() => {
-    if (
-      !doc ||
-      (doc.status !== DocumentStatus.PROCESSING && doc.status !== DocumentStatus.PENDING)
-    ) {
+    if (!isDocInFlight) {
       return
     }
-    const timer = setInterval(() => {
+    const poll = () => {
+      if (typeof document !== "undefined" && document.hidden) return
       void loadDocumentDetail(false)
-    }, 3000)
-    return () => clearInterval(timer)
-  }, [doc, loadDocumentDetail])
+    }
+    const timer = setInterval(poll, 5000)
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        void loadDocumentDetail(false)
+      }
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener("visibilitychange", onVisibilityChange)
+    }
+  }, [isDocInFlight, loadDocumentDetail])
 
-  const handleProcessDocument = async () => {
+  const executeProcessDocument = async (forceOcr = false) => {
     setIsProcessing(true)
     try {
-      await documentService.processDocument(resolvedParams.id)
+      await documentService.processDocument(resolvedParams.id, forceOcr)
+      setIsReprocessOpen(false)
       await loadDocumentDetail()
       toast.info("Đang lập chỉ mục tài liệu", {
         description: "Hệ thống đang xử lý tài liệu ở chế độ nền, trạng thái sẽ tự cập nhật.",
@@ -263,6 +277,14 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
     } finally {
       setIsProcessing(false)
     }
+  }
+
+  const handleProcessDocument = () => {
+    if (doc?.status === DocumentStatus.INDEXED) {
+      setIsReprocessOpen(true)
+      return
+    }
+    void executeProcessDocument(false)
   }
 
   const handleCopyMarkdown = () => {
@@ -321,7 +343,8 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
   const canProcess =
     doc.status === DocumentStatus.UPLOADED ||
     doc.status === DocumentStatus.PENDING ||
-    doc.status === DocumentStatus.FAILED
+    doc.status === DocumentStatus.FAILED ||
+    doc.status === DocumentStatus.INDEXED
   const isProcessingInBackground =
     doc.status === DocumentStatus.PROCESSING || doc.status === DocumentStatus.PENDING
 
@@ -351,10 +374,19 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
             <Button
               onClick={handleProcessDocument}
               loading={isProcessing}
-              className="h-8 shrink-0 rounded-lg text-xs font-semibold bg-brand-primary text-white hover:bg-brand-primary/90 shadow-xs px-3"
+              variant={doc.status === DocumentStatus.INDEXED ? "outline" : "default"}
+              className={
+                doc.status === DocumentStatus.INDEXED
+                  ? "h-8 shrink-0 rounded-lg border-border text-xs font-medium text-heading hover:bg-surface-hover px-3"
+                  : "h-8 shrink-0 rounded-lg text-xs font-semibold bg-brand-primary text-white hover:bg-brand-primary/90 shadow-xs px-3"
+              }
               title="Phân đoạn và lập chỉ mục vào kho tri thức AI"
             >
-              <span>{doc.status === DocumentStatus.FAILED ? "Xử lý lại" : "Lập chỉ mục"}</span>
+              <span>
+                {doc.status === DocumentStatus.FAILED || doc.status === DocumentStatus.INDEXED
+                  ? "Xử lý lại"
+                  : "Lập chỉ mục"}
+              </span>
             </Button>
           )}
 
@@ -788,6 +820,18 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
         categories={categories}
         onSuccess={() => {
           loadDocumentDetail()
+        }}
+      />
+
+      {/* Re-process Confirmation Dialog */}
+      <DocumentReprocessDialog
+        open={isReprocessOpen}
+        onOpenChange={setIsReprocessOpen}
+        documentTitle={doc.title}
+        fileType={doc.file_type}
+        isSubmitting={isProcessing}
+        onConfirm={(forceOcr) => {
+          void executeProcessDocument(forceOcr)
         }}
       />
     </div>

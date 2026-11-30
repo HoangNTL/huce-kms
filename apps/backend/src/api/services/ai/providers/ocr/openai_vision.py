@@ -14,14 +14,16 @@ class OpenAIVisionOCRProvider(BaseOCRProvider):
         api_key: str | None,
         default_model: str,
         base_url: str,
-        timeout: float = 45.0,
+        timeout: float | None = None,
+        max_tokens: int = 2048,
         extra_headers: dict[str, str] | None = None,
     ):
         self.provider_name = provider_name
         self.api_key = api_key
         self.default_model = default_model
         self.base_url = base_url.rstrip("/")
-        self.timeout = timeout
+        self.timeout = float(timeout if timeout is not None else settings.OCR_TIMEOUT_SECONDS)
+        self.max_tokens = max_tokens
         self.extra_headers = extra_headers or {}
         self._client: httpx.AsyncClient | None = None
 
@@ -59,7 +61,7 @@ class OpenAIVisionOCRProvider(BaseOCRProvider):
                 }
             ],
             "temperature": 0.1,
-            "max_tokens": 4096,
+            "max_tokens": self.max_tokens,
         }
         resp = await self.client.post(
             f"{self.base_url}/chat/completions",

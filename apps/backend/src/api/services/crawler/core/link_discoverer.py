@@ -22,9 +22,9 @@ class DiscoveredMedia:
 
 
 class LinkDiscoverer:
-    """Identifies and resolves download links for PDFs and relevant content images."""
+    """Identifies and resolves download links for PDF/DOCX/XLSX documents and relevant content images."""
 
-    PDF_EXT_RE = re.compile(r"\.pdf($|\?|#)", re.IGNORECASE)
+    PDF_EXT_RE = re.compile(r"\.(?:pdf|docx|xlsx)($|\?|#)", re.IGNORECASE)
     IMAGE_EXT_RE = re.compile(r"\.(png|jpg|jpeg|webp)($|\?|#)", re.IGNORECASE)
     GDRIVE_FILE_RE = re.compile(
         r"drive\.google\.com/(?:file/d/|open\?(?:[^&]+&)*id=|uc\?(?:[^&]+&)*id=)([a-zA-Z0-9_-]+)",

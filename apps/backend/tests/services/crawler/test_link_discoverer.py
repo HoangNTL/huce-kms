@@ -31,3 +31,15 @@ class TestLinkDiscoverer(unittest.TestCase):
         image_urls = [img.url for img in discovered.images]
         self.assertEqual(len(image_urls), 1)
         self.assertIn("https://ctsv.huce.edu.vn/images/so-do.png", image_urls)
+
+    def test_discover_office_attachments(self):
+        html = """
+        <div class="content">
+            <a href="/bieu-mau/don-bao-luu.docx">Mẫu đơn bảo lưu</a>
+            <a href="/hoc-phi/bang-muc-thu-2026.xlsx">Bảng học phí</a>
+        </div>
+        """
+        discovered = LinkDiscoverer.discover(BeautifulSoup(html, "lxml"), "https://daotao.huce.edu.vn/tb")
+        urls = [p.url for p in discovered.pdfs]
+        self.assertIn("https://daotao.huce.edu.vn/bieu-mau/don-bao-luu.docx", urls)
+        self.assertIn("https://daotao.huce.edu.vn/hoc-phi/bang-muc-thu-2026.xlsx", urls)

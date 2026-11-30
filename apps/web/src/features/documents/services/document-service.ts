@@ -159,7 +159,8 @@ export const documentService = {
     return apiClient.get<{ download_url: string }>(`/documents/${id}/download-url`)
   },
 
-  async processDocument(id: string | number): Promise<DocumentDetail> {
-    return apiClient.post<DocumentDetail>(`/documents/${id}/process`)
+  async processDocument(id: string | number, forceOcr = false): Promise<DocumentDetail> {
+    const query = forceOcr ? "?force_ocr=true" : ""
+    return apiClient.post<DocumentDetail>(`/documents/${id}/process${query}`)
   },
 }

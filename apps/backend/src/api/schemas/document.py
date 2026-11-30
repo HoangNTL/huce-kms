@@ -36,6 +36,9 @@ class DocumentCreate(DocumentBase):
 class DocumentUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=2, max_length=255)
     category_id: UUID | None = Field(default=None)
+    is_deprecated: bool | None = Field(default=None, description="Mark document as superseded/deprecated")
+    doc_number: str | None = Field(default=None, max_length=100, description="Official document number (e.g. 400/TB-ĐHXDHN)")
+    issued_date: str | None = Field(default=None, max_length=32, description="Issued date (DD/MM/YYYY)")
 
 
 class DocumentResponse(DocumentBase):
@@ -48,6 +51,9 @@ class DocumentResponse(DocumentBase):
     source_url: str | None = Field(default=None, description="Original web URL if ingested via crawler")
     source_type: DocumentSourceType = Field(default=DocumentSourceType.UPLOAD, description="Source: 1=upload, 2=crawler")
     status: DocumentStatus = Field(default=DocumentStatus.UPLOADED, description="Status: 0=uploaded, 1=pending, 2=processing, 3=indexed, 4=failed")
+    is_deprecated: bool = Field(default=False, description="Whether this document is superseded/outdated")
+    doc_number: str | None = Field(default=None, description="Official document number")
+    issued_date: str | None = Field(default=None, description="Issued date (DD/MM/YYYY)")
     created_by_id: UUID | None = Field(default=None, description="User who uploaded/created document")
     total_pages: int
     chunk_count: int

@@ -179,22 +179,24 @@ class VisionOCRManager:
                         if attempt < self.max_retries - 1:
                             hinted_delay = extract_retry_delay(str(exc))
                             wait_seconds = min(20.0, max(3.0 * (attempt + 1), hinted_delay or 0.0))
+                            err_summary = " ".join((resp_snippet or str(exc)).split())[:300] or type(exc).__name__
                             logger.warning(
                                 "Vision OCR (%s) attempt %d/%d failed on %s: %s. Retrying in %.1fs...",
                                 name,
                                 attempt + 1,
                                 self.max_retries,
                                 context_label,
-                                resp_snippet or exc,
+                                err_summary,
                                 wait_seconds,
                             )
                             await asyncio.sleep(wait_seconds)
                         else:
+                            err_summary = " ".join((resp_snippet or str(exc)).split())[:300] or type(exc).__name__
                             logger.warning(
                                 "Vision OCR (%s) exhausted retries on %s: %s. Trying next provider...",
                                 name,
                                 context_label,
-                                resp_snippet or exc,
+                                err_summary,
                             )
 
             if raise_on_error and last_exc is not None:

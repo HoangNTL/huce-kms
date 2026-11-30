@@ -113,3 +113,22 @@ class TestHttpFetcher(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.status_code, 200)
         self.assertIn("Final page", res.html)
         self.assertEqual(res.final_url, "https://daotao.huce.edu.vn/new-page")
+
+    async def test_rejects_legacy_doc_and_xls_before_buffering(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/msword"},
+                content=b"\xd0\xcf\x11\xe0dummy",
+                request=request,
+            )
+
+        fetcher = HttpFetcher(
+            allowed_domains=["huce.edu.vn"],
+            transport=httpx.MockTransport(handler),
+            check_dns=False,
+        )
+
+        with self.assertRaises(FetchException) as ctx:
+            await fetcher.fetch_html("https://huce.edu.vn/legacy.doc")
+        self.assertIn("Unsupported legacy Office format", str(ctx.exception))

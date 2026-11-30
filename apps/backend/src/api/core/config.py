@@ -55,6 +55,7 @@ class Settings(BaseSettings):
     OCR_OPENROUTER_MODEL: str = "openrouter/free"
     OCR_MAX_CONCURRENCY: int = 2
     OCR_MAX_RETRIES: int = 3
+    OCR_TIMEOUT_SECONDS: float = 30.0
 
     # Groq Provider Settings
     GROQ_API_KEY: str | None = None
@@ -80,9 +81,15 @@ class Settings(BaseSettings):
     # Document Upload & Ingestion Configuration
     UPLOAD_DIR: Path = BACKEND_DIR / "uploads"
     MAX_UPLOAD_SIZE_MB: int = 50
-    ALLOWED_DOCUMENT_EXTENSIONS: list[str] = [".pdf", ".txt", ".md"]
+    ALLOWED_DOCUMENT_EXTENSIONS: list[str] = [".pdf", ".txt", ".md", ".docx", ".xlsx"]
     CHUNK_SIZE: int = 1600
     CHUNK_OVERLAP: int = 200
+
+    # Retrieval Ranking Weights & Penalties
+    DEPRECATED_RRF_FACTOR: float = 0.6
+    APPENDIX_FORM_RRF_FACTOR: float = 0.72
+    PREAMBLE_RRF_FACTOR: float = 0.85
+    TOC_RRF_FACTOR: float = 0.35
 
     # Object Storage (MinIO / S3 compatible)
     STORAGE_BACKEND: str = "minio"  # "minio" or "local"

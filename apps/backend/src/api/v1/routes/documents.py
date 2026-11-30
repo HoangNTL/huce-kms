@@ -4,6 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, File, Form, Path, Query, Response, UploadFile, status
 from fastapi.responses import RedirectResponse
 
+from api.constants.enums import get_content_type_for_filename
 from api.core.dependencies import AdminUserDep, CurrentUserDep, DatabaseDep, PaginationDep
 from api.core.exceptions import BadRequestException, EntityNotFoundException
 from api.repositories.category import CategoryRepository
@@ -51,10 +52,10 @@ DocumentServiceDep = Annotated[DocumentService, Depends(get_document_service)]
     "/upload",
     response_model=BaseResponse[DocumentResponse],
     status_code=status.HTTP_202_ACCEPTED,
-    summary="Upload a document and queue background RAG indexing (PDF, TXT, MD)",
+    summary="Upload a document and queue background RAG indexing (PDF, TXT, MD, DOCX, XLSX)",
 )
 async def upload_document(
-    file: UploadFile = File(..., description="Document file (.pdf, .txt, .md)"),
+    file: UploadFile = File(..., description="Document file (.pdf, .txt, .md, .docx, .xlsx)"),
     title: str | None = Form(None, description="Document display title (defaults to filename)"),
     category_id: UUID | None = Form(None, description="Category identifier"),
     chunk_strategy: str = Form("legal_structural", description="Chunking strategy: 'legal_structural' or 'recursive'"),
@@ -145,13 +146,7 @@ async def get_raw_document_file(
         raise EntityNotFoundException(entity_name="File", entity_id=normalized_key)
 
     filename = FilePath(object_key).name
-    suffix = FilePath(object_key).suffix.lower()
-    content_type_map = {
-        ".pdf": "application/pdf",
-        ".txt": "text/plain; charset=utf-8",
-        ".md": "text/markdown; charset=utf-8",
-    }
-    content_type = content_type_map.get(suffix, "application/octet-stream")
+    content_type = get_content_type_for_filename(object_key)
     return Response(
         content=file_bytes,
         media_type=content_type,
@@ -199,17 +194,21 @@ async def update_document(
     "/{document_id}/process",
     response_model=BaseResponse[DocumentResponse],
     status_code=status.HTTP_202_ACCEPTED,
-    summary="Queue background processing and indexing for an uploaded/failed document (Admin only)",
+    summary="Queue background processing or re-indexing for a document (Admin only)",
 )
 async def process_document(
     document_id: Annotated[UUID, Path(description="Document unique identifier")],
     admin_user: AdminUserDep,
     db: DatabaseDep,
     service: DocumentServiceDep,
+    force_ocr: bool = Query(
+        False,
+        description="Bypass OCR checkpoint cache and force fresh Vision OCR on scanned/corrupted PDF pages",
+    ),
 ):
-    queued = await service.process_document(document_id, run_in_background=True)
+    queued = await service.process_document(document_id, run_in_background=True, force_ocr=force_ocr)
     await db.commit()
-    schedule_document_indexing(document_id=document_id)
+    schedule_document_indexing(document_id=document_id, force_ocr=force_ocr)
     return BaseResponse(
         code="DOCUMENT_QUEUED",
         message="Document queued for background RAG processing.",

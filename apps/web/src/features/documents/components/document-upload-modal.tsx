@@ -208,7 +208,7 @@ export function DocumentUploadModal({ open, onOpenChange, onSuccess }: DocumentU
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".pdf,.txt,.md"
+                accept=".pdf,.txt,.md,.docx,.xlsx"
                 onChange={handleFileChange}
                 disabled={isLoading}
                 className="absolute inset-0 cursor-pointer opacity-0"
@@ -216,7 +216,7 @@ export function DocumentUploadModal({ open, onOpenChange, onSuccess }: DocumentU
               <UploadCloud className="mb-2 h-8 w-8 text-brand-primary" />
               <p className="text-xs font-semibold text-heading">Kéo thả hoặc nhấp để chọn tệp</p>
               <p className="mt-1 text-2xs text-muted">
-                Định dạng hỗ trợ: PDF, TXT, MD (Tối đa 25MB)
+                Định dạng hỗ trợ: PDF, DOCX, XLSX, TXT, MD (Tối đa 50MB)
               </p>
             </div>
             {file && (

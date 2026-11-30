@@ -44,7 +44,17 @@ class TextCleaner:
         re.compile(r"^\s*-\s*\d+\s*-\s*$"),
         re.compile(r"^\s*Page\s+\d+(\s*of\s*\d+)?\s*$", re.IGNORECASE),
         re.compile(r"^\s*\[\s*\d+\s*\]\s*$"),
+        re.compile(r"^\s*[_\-=*─━═~]{4,}\s*$"),
     ]
+
+    _INLINE_CEREMONIAL_PATTERNS = (
+        re.compile(r"\s*CỘNG\s+H[ÒO][ÀA]\s+XÃ\s+HỘI\s+CHỦ\s+NGHĨA\s+VIỆT\s+NAM\s*", re.IGNORECASE),
+        re.compile(r"\s*Độc\s+lập\s*[–\-—]+\s*Tự\s+do\s*[–\-—]+\s*Hạnh\s+phúc\s*", re.IGNORECASE),
+    )
+
+    _LEGAL_HEADING_ONLY_RE = re.compile(
+        r"^(?:CHƯƠNG|Chương|MỤC|Mục|ĐIỀU|Điều|PHỤ LỤC|Phụ lục|APPENDIX|Appendix)\b"
+    )
 
     @staticmethod
     def normalize_unicode(text: str) -> str:
@@ -72,12 +82,14 @@ class TextCleaner:
         """Return True when curr_line is a soft-wrapped continuation of prev_line."""
         if not prev_line or not curr_line or prev_line.startswith("|") or curr_line.startswith("|"):
             return False
-        if STRUCTURAL_LINE_RE.match(curr_line) or HEADING_LINE_RE.match(prev_line):
+        if STRUCTURAL_LINE_RE.match(curr_line) or cls._LEGAL_HEADING_ONLY_RE.match(prev_line):
             return False
         if prev_line.endswith((".", "!", "?", ":")):
             return False
         if curr_line[0].islower():
             return True
+        if HEADING_LINE_RE.match(prev_line):
+            return False
         if curr_line.isupper() and len(curr_line) > 4:
             return False
         if prev_line.endswith((",", "(")):
@@ -99,7 +111,13 @@ class TextCleaner:
             stripped = line.strip()
             if not stripped:
                 retained.append("")
-            elif idx in edge_num_indices or any(p.match(stripped) for p in cls.NOISE_PATTERNS):
+                continue
+            for c_pat in cls._INLINE_CEREMONIAL_PATTERNS:
+                stripped = c_pat.sub(" ", stripped).strip()
+            if not stripped:
+                removed.append(line.strip())
+                continue
+            if idx in edge_num_indices or any(p.match(stripped) for p in cls.NOISE_PATTERNS):
                 removed.append(stripped)
             else:
                 retained.append(stripped)
@@ -133,6 +151,13 @@ class TextCleaner:
         cleaned_lines = []
         for l in collapsed.split("\n"):
             cleaned_line = cls.repair_broken_spacing(re.sub(r"[ \t]+", " ", l).strip())
+            if cleaned_line:
+                cleaned_line = re.sub(
+                    r"\s*(?:<br\s*/?>\s*)+",
+                    " " if cleaned_line.startswith("|") else "\n",
+                    cleaned_line,
+                    flags=re.IGNORECASE,
+                ).strip()
             if cleaned_line and re.fullmatch(r"\.{3,}", cleaned_line):
                 continue
             cleaned_lines.append(cleaned_line)

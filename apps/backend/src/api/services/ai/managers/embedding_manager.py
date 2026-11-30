@@ -1,10 +1,10 @@
 import asyncio
+from collections.abc import Awaitable, Callable, Sequence
 import logging
-from typing import Sequence
+from typing import TypeVar
 
 from api.core.config import settings
 from api.services.ai.fallback.cooldown_tracker import cooldown_tracker
-from api.services.ai.fallback.error_classifier import extract_retry_delay
 from api.services.ai.interfaces.embedding import BaseEmbeddingProvider
 from api.services.ai.providers.embedding.gemini import GeminiEmbeddingProvider
 from api.services.ai.providers.embedding.rest import (
@@ -18,6 +18,15 @@ from api.services.ai.schemas.ai import (
 )
 
 logger = logging.getLogger("huce_kms.ai.embedding_manager")
+
+_T = TypeVar("_T")
+_RETRYABLE_ERROR_TYPES = frozenset(
+    {
+        AIErrorType.RATE_LIMIT_429,
+        AIErrorType.SERVER_ERROR_5XX,
+        AIErrorType.TIMEOUT,
+    }
+)
 
 
 class EmbeddingManager:
@@ -102,8 +111,8 @@ class EmbeddingManager:
         self.canonical_name = name
         logger.info("Canonical embedding provider switched to '%s'", name)
 
-    async def embed_query(self, query: str) -> list[float]:
-        """Generate embedding vector for a single search query with resilience."""
+    def _ensure_provider_ready(self) -> BaseEmbeddingProvider:
+        """Validate availability and cooldown state for the active embedding provider."""
         provider = self._active_provider
         name = provider.provider_name
 
@@ -122,35 +131,61 @@ class EmbeddingManager:
                 message=f"Embedding provider '{name}' is in cooldown ({remaining:.0f}s left).",
             )
 
-        for attempt in range(self.max_retries):
+        return provider
+
+    async def _run_with_retry(
+        self,
+        operation: Callable[[], Awaitable[_T]],
+        *,
+        provider_name: str,
+        context_label: str,
+        base_backoff_seconds: float,
+    ) -> _T:
+        """Run an embedding call, retrying transient 429/5xx/timeout errors with backoff."""
+        attempts = max(1, self.max_retries)
+        for attempt in range(attempts):
             try:
-                vec = await provider.embed_query(query)
-                if len(vec) != self.expected_dimension:
-                    raise ValueError(
-                        f"Embedding vector dimension {len(vec)} != expected {self.expected_dimension}"
-                    )
-                return vec
+                return await operation()
             except AIProviderError as pie:
-                if pie.error_type == AIErrorType.RATE_LIMIT_429 and attempt < self.max_retries - 1:
-                    wait_time = pie.retry_after or ((attempt + 1) * 3.0)
+                if pie.error_type in _RETRYABLE_ERROR_TYPES and attempt < attempts - 1:
+                    wait_time = pie.retry_after or ((attempt + 1) * base_backoff_seconds)
                     logger.warning(
-                        "Embedding query rate limit on '%s'. Retrying in %.1fs (attempt %d/%d)...",
-                        name,
+                        "Embedding %s transient error (%s) on '%s'. Retrying in %.1fs (attempt %d/%d)...",
+                        context_label,
+                        pie.error_type.value,
+                        provider_name,
                         wait_time,
                         attempt + 1,
-                        self.max_retries,
+                        attempts,
                     )
                     await asyncio.sleep(wait_time)
                     continue
 
                 if pie.error_type == AIErrorType.QUOTA_EXHAUSTED:
-                    cooldown_tracker.set_cooldown(name, duration_seconds=900, reason="Quota exhausted")
+                    cooldown_tracker.set_cooldown(
+                        provider_name, duration_seconds=900, reason="Quota exhausted"
+                    )
                 raise
 
-        raise AIProviderError(
-            provider=name,
-            error_type=AIErrorType.RATE_LIMIT_429,
-            message=f"Rate limit retries exhausted for embedding provider '{name}'.",
+        raise AssertionError("Unreachable: _run_with_retry always returns or raises")
+
+    async def embed_query(self, query: str) -> list[float]:
+        """Generate embedding vector for a single search query with resilience."""
+        provider = self._ensure_provider_ready()
+
+        async def _op() -> list[float]:
+            vec = await provider.embed_query(query)
+            if len(vec) != self.expected_dimension:
+                raise ValueError(
+                    f"Embedding vector dimension {len(vec)} != expected {self.expected_dimension}"
+                )
+            return vec
+
+        return await self._run_with_retry(
+            _op,
+            provider_name=provider.provider_name,
+            context_label="query",
+            base_backoff_seconds=3.0,
         )
 
     async def embed_texts(
@@ -160,7 +195,7 @@ class EmbeddingManager:
         pause_between_batches: float = 1.0,
     ) -> EmbeddingResult:
         """
-        Embed document chunks in paced batches with automatic retry on rate limits.
+        Embed document chunks in paced batches with automatic retry on transient errors.
         """
         if not texts:
             return EmbeddingResult(
@@ -170,24 +205,8 @@ class EmbeddingManager:
                 dimension=self.expected_dimension,
             )
 
-        provider = self._active_provider
+        provider = self._ensure_provider_ready()
         name = provider.provider_name
-
-        if not provider.is_available():
-            raise AIProviderError(
-                provider=name,
-                error_type=AIErrorType.AUTH_ERROR_401,
-                message=f"Embedding provider '{name}' is not configured with an API key.",
-            )
-
-        if cooldown_tracker.is_in_cooldown(name):
-            remaining = cooldown_tracker.get_remaining_cooldown(name)
-            raise AIProviderError(
-                provider=name,
-                error_type=AIErrorType.QUOTA_EXHAUSTED,
-                message=f"Embedding provider '{name}' is in cooldown ({remaining:.0f}s left).",
-            )
-
         all_embeddings: list[list[float]] = []
         total_batches = (len(texts) + batch_size - 1) // batch_size
 
@@ -199,44 +218,24 @@ class EmbeddingManager:
             if b_idx > 0 and pause_between_batches > 0:
                 await asyncio.sleep(pause_between_batches)
 
-            batch_success = False
-            for attempt in range(self.max_retries):
-                try:
-                    result = await provider.embed_texts(batch, batch_size=len(batch))
-                    for emb in result.embeddings:
-                        if len(emb) != self.expected_dimension:
-                            raise ValueError(
-                                f"Vector dimension {len(emb)} != expected {self.expected_dimension}"
-                            )
-                        all_embeddings.append(emb)
-                    batch_success = True
-                    break
-
-                except AIProviderError as pie:
-                    if pie.error_type == AIErrorType.RATE_LIMIT_429 and attempt < self.max_retries - 1:
-                        wait = pie.retry_after or ((attempt + 1) * 5.0)
-                        logger.warning(
-                            "Embedding rate limit on batch %d/%d (provider '%s'). Retrying in %.1fs...",
-                            current_batch_num,
-                            total_batches,
-                            name,
-                            wait,
-                        )
-                        await asyncio.sleep(wait)
-                        continue
-
-                    if pie.error_type == AIErrorType.QUOTA_EXHAUSTED:
-                        cooldown_tracker.set_cooldown(name, duration_seconds=900, reason="Quota exhausted")
-                        raise
-
-                    raise
-
-            if not batch_success:
-                raise AIProviderError(
-                    provider=name,
-                    error_type=AIErrorType.RATE_LIMIT_429,
-                    message=f"Failed embedding batch {current_batch_num}/{total_batches} after retries.",
+            async def _op(current_batch: list[str] = batch) -> list[list[float]]:
+                result = await provider.embed_texts(
+                    current_batch, batch_size=len(current_batch)
                 )
+                for emb in result.embeddings:
+                    if len(emb) != self.expected_dimension:
+                        raise ValueError(
+                            f"Vector dimension {len(emb)} != expected {self.expected_dimension}"
+                        )
+                return result.embeddings
+
+            batch_embeddings = await self._run_with_retry(
+                _op,
+                provider_name=name,
+                context_label=f"batch {current_batch_num}/{total_batches}",
+                base_backoff_seconds=5.0,
+            )
+            all_embeddings.extend(batch_embeddings)
 
         return EmbeddingResult(
             embeddings=all_embeddings,

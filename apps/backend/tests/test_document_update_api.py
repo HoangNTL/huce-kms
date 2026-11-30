@@ -39,7 +39,13 @@ class TestDocumentUpdateService(unittest.TestCase):
                 file_size=1024,
                 file_type="pdf",
                 file_hash="hash123",
+                source_url=None,
+                source_type=1,
                 status="indexed",
+                is_deprecated=False,
+                doc_number=None,
+                issued_date=None,
+                deleted_at=None,
                 created_by_id=user_id,
                 total_pages=1,
                 chunk_count=2,
@@ -87,7 +93,13 @@ class TestDocumentUpdateService(unittest.TestCase):
                 file_size=1024,
                 file_type="pdf",
                 file_hash="hash123",
+                source_url=None,
+                source_type=1,
                 status="indexed",
+                is_deprecated=False,
+                doc_number=None,
+                issued_date=None,
+                deleted_at=None,
                 created_by_id=user_id,
                 total_pages=1,
                 chunk_count=2,
@@ -201,7 +213,12 @@ class TestDocumentUpdateService(unittest.TestCase):
                 file_size=1024,
                 file_type="pdf",
                 file_hash="hash123",
+                source_url=None,
+                source_type=1,
                 status="indexed",
+                is_deprecated=False,
+                doc_number=None,
+                issued_date=None,
                 created_by_id=None,
                 total_pages=1,
                 chunk_count=1,
@@ -232,7 +249,7 @@ class TestDocumentUpdateService(unittest.TestCase):
 
     def test_upload_and_process_document_background(self):
         async def _test():
-            from api.models.enums import DocumentStatus
+            from api.constants.enums import DocumentStatus
 
             doc_repo = AsyncMock()
             chunk_repo = AsyncMock()
@@ -243,6 +260,7 @@ class TestDocumentUpdateService(unittest.TestCase):
 
             now = datetime.now(timezone.utc)
             doc_repo.get_by_file_hash.return_value = None
+            doc_repo.get_with_category.return_value = None
             storage_service.upload_file.return_value = "documents/upload/2026/11/doc/sample.pdf"
             storage_service.get_presigned_download_url.return_value = "https://example.com/sample.pdf"
 
@@ -272,6 +290,83 @@ class TestDocumentUpdateService(unittest.TestCase):
             doc_repo.create.assert_awaited_once()
             embedder.generate_embeddings_batch.assert_not_awaited()
             vector_store.upsert_chunks.assert_not_awaited()
+        asyncio.run(_test())
+
+    def test_update_document_governance_metadata_syncs_pg_and_qdrant_and_deletes_cleared_keys(self):
+        async def _test():
+            doc_repo = AsyncMock()
+            chunk_repo = AsyncMock()
+            chunk_repo.session = AsyncMock()
+            category_repo = AsyncMock()
+            embedder = AsyncMock()
+            vector_store = AsyncMock()
+
+            now = datetime.now(timezone.utc)
+            doc_id = UUID("018e3a2b-7c10-7b56-8a5e-851944621ef0")
+            mock_chunk = MagicMock(
+                chunk_metadata={"chunk_type": "body", "doc_number": "400/TB-ĐHXDHN", "years": ["2026"]}
+            )
+            chunk_repo.get_by_document_id.return_value = [mock_chunk]
+
+            mock_doc = MagicMock(
+                id=doc_id,
+                title="TB 400",
+                category_id=None,
+                file_name="tb400.pdf",
+                file_path="documents/upload/tb400.pdf",
+                file_size=1024,
+                file_type="pdf",
+                file_hash="hash400",
+                source_url=None,
+                source_type=1,
+                status="indexed",
+                is_deprecated=False,
+                doc_number="400/TB-ĐHXDHN",
+                issued_date=None,
+                deleted_at=None,
+                created_by_id=None,
+                total_pages=2,
+                chunk_count=1,
+                error_message=None,
+                created_at=now,
+                updated_at=now,
+                category=None,
+            )
+            doc_repo.get_by_id.return_value = mock_doc
+            doc_repo.update.return_value = mock_doc
+            doc_repo.get_with_category.return_value = mock_doc
+
+            service = DocumentService(
+                doc_repo, chunk_repo, category_repo, embedder, vector_store, storage_service=AsyncMock()
+            )
+
+            # 1. Set is_deprecated=True and issued_date="10/11/2026"
+            res = await service.update_document(
+                doc_id, DocumentUpdate(is_deprecated=True, issued_date="10/11/2026")
+            )
+            self.assertTrue(res.is_deprecated)
+            self.assertEqual(res.issued_date, "10/11/2026")
+            self.assertTrue(mock_chunk.chunk_metadata["is_deprecated"])
+            self.assertEqual(mock_chunk.chunk_metadata["issued_date"], "10/11/2026")
+            vector_store.update_payload_by_document_id.assert_awaited_once_with(
+                document_id=doc_id,
+                payload={"is_deprecated": True},
+            )
+            vector_store.update_metadata_by_document_id.assert_awaited_once_with(
+                document_id=doc_id,
+                metadata_updates={"is_deprecated": True, "issued_date": "10/11/2026"},
+                delete_keys=None,
+            )
+
+            # 2. Clear doc_number=None -> popped from PG chunk metadata and deleted in Qdrant
+            vector_store.update_metadata_by_document_id.reset_mock()
+            await service.update_document(doc_id, DocumentUpdate(doc_number=None))
+            self.assertNotIn("doc_number", mock_chunk.chunk_metadata)
+            vector_store.update_metadata_by_document_id.assert_awaited_once_with(
+                document_id=doc_id,
+                metadata_updates=None,
+                delete_keys=["doc_number"],
+            )
         asyncio.run(_test())
 
 

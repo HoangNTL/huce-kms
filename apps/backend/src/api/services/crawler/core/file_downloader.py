@@ -31,6 +31,8 @@ class FileDownloader:
 
     SIGNATURES = {
         "pdf": [b"%PDF"],
+        "docx": [b"PK\x03\x04"],
+        "xlsx": [b"PK\x03\x04"],
         "image": [
             b"\x89PNG\r\n\x1a\n",  # PNG
             b"\xff\xd8\xff",  # JPEG
@@ -41,9 +43,16 @@ class FileDownloader:
     }
 
     @classmethod
-    def validate_signature(cls, header_bytes: bytes, media_type: str) -> bool:
+    def validate_signature(cls, header_bytes: bytes, media_type: str, file_name: str = "") -> bool:
         """Verify initial bytes against expected magic file signatures."""
-        expected = cls.SIGNATURES.get(media_type.lower(), [])
+        lower_name = file_name.lower()
+        if lower_name.endswith(".docx"):
+            effective_type = "docx"
+        elif lower_name.endswith(".xlsx"):
+            effective_type = "xlsx"
+        else:
+            effective_type = media_type.lower()
+        expected = cls.SIGNATURES.get(effective_type, [])
         if not expected:
             return True
         return any(header_bytes.startswith(sig) for sig in expected)
@@ -89,7 +98,11 @@ class FileDownloader:
         max_bytes = max_size_mb * 1024 * 1024
 
         raw_filename = preferred_name or Path(urlsplit(url).path).name or f"file_{media_type}"
-        default_ext = ".pdf" if media_type == "pdf" else ".png"
+        url_ext = Path(urlsplit(url).path).suffix.lower()
+        if url_ext in (".pdf", ".docx", ".xlsx") and media_type == "pdf":
+            default_ext = url_ext
+        else:
+            default_ext = ".pdf" if media_type == "pdf" else ".png"
         safe_filename = cls.sanitize_filename(raw_filename, default_stem=f"file_{media_type}", default_ext=default_ext)
 
         target_path = dest_dir / safe_filename
@@ -212,7 +225,7 @@ class FileDownloader:
                             max_redirects=max_redirects,
                         )
 
-                if not cls.validate_signature(first_chunk[:32], media_type):
+                if not cls.validate_signature(first_chunk[:32], media_type, file_name=target_path.name):
                     raise MediaDownloadException(
                         f"File signature mismatch for expected type '{media_type}'.",
                         url=current_url,

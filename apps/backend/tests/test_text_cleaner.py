@@ -129,6 +129,25 @@ class TestTextCleaner(unittest.TestCase):
         self.assertIn("- Chủ tịch Hội đồng: Hiệu trưởng.", cleaned)
         self.assertIn("- Từ 90-100 điểm: Xuất sắc", cleaned)
 
+    def test_strips_inline_ceremonial_headers_dividers_and_merges_clause_soft_wrap(self):
+        raw = (
+            "BỘ GIÁO DỤC VÀ ĐÀO TẠO CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\n"
+            "TRƯỜNG ĐẠI HỌC XÂY DỰNG Độc lập – Tự do – Hạnh phúc\n\n"
+            "______________________\n\n"
+            "1. Quy chế này quy định đào tạo đại học hệ chính quy theo hệ thống tín chỉ tại\n"
+            "trường Đại học Xây dựng.\n"
+        )
+        cleaned, _ = TextCleaner.clean_page_text(raw)
+        self.assertNotIn("CỘNG HÒA XÃ HỘI", cleaned)
+        self.assertNotIn("Độc lập", cleaned)
+        self.assertNotIn("______", cleaned)
+        self.assertIn("BỘ GIÁO DỤC VÀ ĐÀO TẠO", cleaned)
+        self.assertIn("TRƯỜNG ĐẠI HỌC XÂY DỰNG", cleaned)
+        self.assertIn(
+            "1. Quy chế này quy định đào tạo đại học hệ chính quy theo hệ thống tín chỉ tại trường Đại học Xây dựng.",
+            cleaned,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

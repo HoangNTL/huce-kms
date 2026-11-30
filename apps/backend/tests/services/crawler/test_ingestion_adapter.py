@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 from api.models.document import Document
@@ -52,6 +52,10 @@ class TestIngestionAdapter(unittest.IsolatedAsyncioTestCase):
         self.mock_doc_repo = MagicMock()
         self.mock_doc_repo.get_by_file_hash = AsyncMock(return_value=None)
         self.mock_doc_repo.get_by_source_url = AsyncMock(return_value=[])
+        self.mock_doc_repo.session = MagicMock()
+        self.mock_doc_repo.session.execute = AsyncMock()
+        self.mock_doc_repo.session.commit = AsyncMock()
+        self.mock_doc_repo.session.rollback = AsyncMock()
 
         # When creating in draft mode
         async def fake_create(doc):
@@ -172,4 +176,96 @@ class TestIngestionAdapter(unittest.IsolatedAsyncioTestCase):
             "QUYẾT ĐỊNH Về việc ban hành quy định đánh giá kết quả học tập..."
         )
         self.assertTrue(CrawlIngestionAdapter.is_meaningful_markdown(ocr_enriched))
+
+    async def test_ingest_session_deduplicates_mirrored_markdown_across_urls(self):
+        mirror_dir = self.base_dir / "page_mirror"
+        mirror_dir.mkdir(parents=True, exist_ok=True)
+        mirror_meta = {
+            "schema_version": "1.0",
+            "source": {
+                "url": "https://daotao.huce.edu.vn/tb-1-mirror",
+                "canonical_url": "https://daotao.huce.edu.vn/tb-1-mirror",
+                "domain": "daotao.huce.edu.vn",
+                "type": "web",
+            },
+            "content": {
+                "title": "Thông báo học bổng",
+                "published_at": "11/11/2026",
+                "crawled_at": "2026-11-12T00:00:00Z",
+                "markdown_file": "content.md",
+                "content_hash": "mirrorhash",
+            },
+            "media": {"pdfs": [], "images": []},
+            "crawl": {"status": "success", "http_status": 200},
+        }
+        (mirror_dir / "metadata.json").write_text(json.dumps(mirror_meta), encoding="utf-8")
+        (self.page_dir / "content.md").write_text(
+            "# Thông báo học bổng\n- **Nguồn:** https://ctsv.huce.edu.vn/tb-1\n- **Ngày crawl:** 2026-11-11\n---\n"
+            "Nội dung chi tiết về chương trình học bổng khuyến khích học tập kỳ 1 năm học 2026-2027.",
+            encoding="utf-8",
+        )
+        (mirror_dir / "content.md").write_text(
+            "# Thông báo học bổng\n- **Nguồn:** https://daotao.huce.edu.vn/tb-1-mirror\n- **Ngày crawl:** 2026-11-12\n---\n"
+            "Nội dung chi tiết về chương trình học bổng khuyến khích học tập kỳ 1 năm học 2026-2027.",
+            encoding="utf-8",
+        )
+
+        session_dir = self.base_dir / "sessions" / "sess_mirror"
+        session_dir.mkdir(parents=True, exist_ok=True)
+        (session_dir / "results.json").write_text(
+            json.dumps([
+                {"artifact_dir": str(self.page_dir), "status": "success", "url": "https://ctsv.huce.edu.vn/tb-1"},
+                {"artifact_dir": str(mirror_dir), "status": "success", "url": "https://daotao.huce.edu.vn/tb-1-mirror"},
+            ]),
+            encoding="utf-8",
+        )
+
+        summary = await self.adapter.ingest_session(session_dir, auto_publish=False)
+        md_items = [it for it in summary.items if it.file_type == "md"]
+        self.assertEqual(len(md_items), 2)
+        self.assertEqual(md_items[0].status, "uploaded")
+        self.assertEqual(md_items[1].status, "skipped")
+
+    async def test_direct_image_url_bypasses_portrait_scan_filter(self):
+        img_page = self.base_dir / "page_img"
+        (img_page / "images").mkdir(parents=True, exist_ok=True)
+        img_file = img_page / "images" / "notice_wide.png"
+        img_file.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 100)
+
+        meta = {
+            "schema_version": "1.0",
+            "source": {
+                "url": "https://huce.edu.vn/notice_wide.png",
+                "canonical_url": "https://huce.edu.vn/notice_wide.png",
+                "domain": "huce.edu.vn",
+                "type": "file",
+            },
+            "content": {
+                "title": "Thông báo lịch thi",
+                "published_at": None,
+                "crawled_at": "2026-11-30T00:00:00Z",
+                "markdown_file": "content.md",
+                "content_hash": "imghash",
+            },
+            "media": {"pdfs": [], "images": []},
+            "crawl": {"status": "success", "http_status": 200},
+        }
+        (img_page / "metadata.json").write_text(json.dumps(meta), encoding="utf-8")
+        (img_page / "content.md").write_text(
+            "# Thông báo lịch thi\n- **Nguồn:** https://huce.edu.vn/notice_wide.png\n---\n![notice](./images/notice_wide.png)\n",
+            encoding="utf-8",
+        )
+
+        with (
+            patch.object(CrawlIngestionAdapter, "_has_ocr_provider", return_value=True),
+            patch.object(CrawlIngestionAdapter, "is_scanned_document_image", return_value=False),
+            patch("api.services.ai.managers.ocr_manager.ocr_manager.ocr_image_bytes", new_callable=AsyncMock) as ocr_mock,
+        ):
+            ocr_mock.return_value = "Thông báo lịch thi học kỳ II năm học 2025-2026 cho sinh viên toàn trường."
+            items = await self.adapter.ingest_page(img_page, auto_publish=False)
+
+        ocr_mock.assert_awaited_once()
+        md_items = [it for it in items if it.file_type == "md"]
+        self.assertEqual(len(md_items), 1)
+        self.assertEqual(md_items[0].status, "uploaded")
 

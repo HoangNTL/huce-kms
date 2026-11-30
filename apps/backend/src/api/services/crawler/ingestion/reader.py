@@ -33,7 +33,11 @@ class CrawlArtifactReader:
         pdf_files: list[Path] = []
         pdfs_dir = page_dir / "pdfs"
         if pdfs_dir.exists() and pdfs_dir.is_dir():
-            pdf_files = sorted(list(pdfs_dir.glob("*.pdf")))
+            pdf_files = sorted(
+                f
+                for f in pdfs_dir.iterdir()
+                if f.is_file() and f.suffix.lower() in (".pdf", ".docx", ".xlsx")
+            )
 
         image_files: list[Path] = []
         images_dir = page_dir / "images"

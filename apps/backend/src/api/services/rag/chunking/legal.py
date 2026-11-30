@@ -5,7 +5,10 @@ from typing import Any
 
 from api.core.config import settings
 from api.services.rag.chunking.base import BaseChunker
+from api.services.rag.chunking.course import CourseCatalogChunker
+from api.services.rag.chunking.markdown import MarkdownHeaderChunker
 from api.services.rag.chunking.recursive import RecursiveTextChunker
+from api.services.rag.chunking.schedule import ScheduleTableChunker
 from api.services.rag.patterns import (
     APPENDIX_PATTERN,
     ARTICLE_PATTERN,
@@ -15,19 +18,39 @@ from api.services.rag.patterns import (
     CHAPTER_PATTERN,
     CLAUSE_NO_PATTERN,
     CLAUSE_OR_LIST_PATTERN,
-    DOC_NUMBER_RE,
-    ISSUED_DATE_RE,
     REGULATION_START_PATTERN,
     SECTION_PATTERN,
     STRUCTURAL_LINE_RE,
     SUB_ITEM_BREAK_PATTERN,
     TABLE_CAPTION_PATTERN,
+    extract_admin_metadata,
     strip_markdown_markers,
 )
 
 _SIGNATURE_PREFIX_RE = re.compile(
-    r"^(?:PGS|GS|TS|ThS|KT\.|TL\.|HIỆU TRƯỞNG|PHÓ HIỆU TRƯỞNG|Nơi nhận)"
+    r"^(?:PGS|GS|TS|ThS|KT\.|K/T\.|TL\.|HIỆU TRƯỞNG|PHÓ HIỆU TRƯỞNG|Nơi nhận)"
 )
+_REGULATION_PREHEADER_RE = re.compile(
+    r"^(?:BỘ\s+GIÁO\s+DỤC\s+VÀ\s+ĐÀO\s+TẠO|TRƯỜNG\s+ĐẠI\s+HỌC\s+[A-ZÀ-ỸĐ\s]+|CỘNG\s+H[ÒO][ÀA]\s+XÃ\s+HỘI|Độc\s+lập\s*[–\-—])",
+    re.IGNORECASE,
+)
+_SIGNOFF_ROLE_OR_SIGNED_RE = re.compile(
+    r"^(?:(?:K/?T\.?\s+|T/?L\.?\s+)?(?:HIỆU\s+TRƯỞNG|PHÓ\s+HIỆU\s+TRƯỞNG|CHỦ\s+TỊCH(?:\s+HỘI\s+ĐỒNG)?|TRƯỞNG\s+PHÒNG|PHÓ\s+TRƯỞNG\s+PHÒNG)"
+    r"|\(\s*(?:Đã\s+ký|Ký(?:,\s*|\s+và\s+)?đóng\s+dấu|Ký\s+tên|Ký,?\s*ghi\s+rõ\s+họ\s+tên)\s*\))$",
+    re.IGNORECASE,
+)
+_SIGNOFF_TAIL_RE = re.compile(
+    r"^(?:"
+    r"Nơi\s+nhận\s*:?|"
+    r"[-•*+]\s*.*|"
+    r"Lưu\s*:?.*|"
+    r"(?:PGS|GS|TS|ThS)\.?\s*(?:TS\.?\s*)?[A-ZÀ-ỸĐ][^\n]{1,50}|"
+    r"PHÒNG\s+[A-ZÀ-ỸĐ\s]{2,50}|"
+    r"TRƯỜNG|ĐẠI\s+HỌC|XÂY\s+DỰNG|HÀ\s+NỘI"
+    r")$",
+    re.IGNORECASE,
+)
+_NOI_NHAN_RE = re.compile(r"^Nơi\s+nhận\s*:?$", re.IGNORECASE)
 _MD_SEP_ROW_RE = re.compile(r"^\|(?:\s*-{3,}\s*\|)+$")
 
 
@@ -260,6 +283,62 @@ class LegalStructuralChunker(BaseChunker):
         return 0
 
     @staticmethod
+    def _pop_trailing_preheaders(article_lines: list[tuple[int, str]]) -> None:
+        """Drop trailing agency/ceremonial banner lines belonging to the next page's regulation."""
+        while article_lines:
+            tail = strip_markdown_markers(article_lines[-1][1])
+            if not tail or _REGULATION_PREHEADER_RE.match(tail):
+                article_lines.pop()
+                continue
+            break
+
+    @staticmethod
+    def _strip_trailing_signoff_boilerplate(items: list[tuple[int, str]]) -> list[tuple[int, str]]:
+        """Trim trailing administrative 'Nơi nhận:' and signature/stamp lines from legal articles."""
+        if not items:
+            return items
+
+        trimmed = list(items)
+        # 1. Strip 'Nơi nhận:' + recipient/signature/stamp tail when present near the end
+        non_empty_indices = [i for i, (_, txt) in enumerate(trimmed) if txt.strip()]
+        for idx in reversed(non_empty_indices[-16:]):
+            clean = strip_markdown_markers(trimmed[idx][1])
+            if _NOI_NHAN_RE.match(clean):
+                tail_lines = [strip_markdown_markers(txt) for _, txt in trimmed[idx + 1 :] if txt.strip()]
+                if all(
+                    _SIGNOFF_ROLE_OR_SIGNED_RE.match(t)
+                    or _SIGNOFF_TAIL_RE.match(t)
+                    or _REGULATION_PREHEADER_RE.match(t)
+                    or t.startswith(("-", "•", "*"))
+                    for t in tail_lines
+                ):
+                    trimmed = trimmed[:idx]
+                    break
+
+        # 2. Strip standalone trailing signature block (e.g. 'KT. HIỆU TRƯỞNG / (Đã ký) / PGS.TS ...')
+        cut = len(trimmed)
+        has_anchor = False
+        while cut > 0:
+            clean = strip_markdown_markers(trimmed[cut - 1][1])
+            if not clean:
+                cut -= 1
+                continue
+            if _SIGNOFF_ROLE_OR_SIGNED_RE.match(clean):
+                has_anchor = True
+                cut -= 1
+                continue
+            if _SIGNOFF_TAIL_RE.match(clean):
+                cut -= 1
+                continue
+            break
+        if has_anchor:
+            trimmed = trimmed[:cut]
+
+        while trimmed and not trimmed[-1][1].strip():
+            trimmed.pop()
+        return trimmed
+
+    @staticmethod
     def _strip_ceremonial_boilerplate(text: str) -> str:
         """Strip ceremonial header lines ('CỘNG HÒA XHCN...', 'Độc lập - Tự do...') from preamble."""
         kept = [
@@ -273,18 +352,27 @@ class LegalStructuralChunker(BaseChunker):
     def _extract_preamble_metadata(text: str) -> dict[str, Any]:
         """Extract doc_number and issued_date from administrative preamble text."""
         extra: dict[str, Any] = {"chunk_type": "preamble"}
-        if num_match := DOC_NUMBER_RE.search(text):
-            raw_num = (num_match.group(1) or num_match.group(2) or "").strip()
-            if raw_num:
-                extra["doc_number"] = re.sub(r"\s*/\s*", "/", raw_num)
-        if date_match := ISSUED_DATE_RE.search(text):
-            day, month, year = date_match.groups()
-            extra["issued_date"] = f"{int(day):02d}/{int(month):02d}/{year}"
+        extra.update(extract_admin_metadata(text))
         return extra
 
     def chunk_pages(self, pages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Chunk pages hierarchically with clean content separated from context & metadata."""
         if not self._has_legal_structure(pages):
+            if ScheduleTableChunker.has_schedule_gantt_structure(pages):
+                return ScheduleTableChunker(
+                    document_title=self.document_title,
+                    max_chunk_size=self.max_chunk_size,
+                ).chunk_pages(pages)
+            if CourseCatalogChunker.has_course_catalog_structure(pages):
+                return CourseCatalogChunker(
+                    document_title=self.document_title,
+                    max_chunk_size=self.max_chunk_size,
+                ).chunk_pages(pages)
+            if MarkdownHeaderChunker.has_markdown_headings(pages):
+                return MarkdownHeaderChunker(
+                    document_title=self.document_title,
+                    max_chunk_size=self.max_chunk_size,
+                ).chunk_pages(pages)
             return RecursiveTextChunker(
                 chunk_size=self.max_chunk_size,
                 document_title=self.document_title,
@@ -328,6 +416,10 @@ class LegalStructuralChunker(BaseChunker):
                 return
             items = article_lines
             article_lines = []
+            if state["article_no"] is not None:
+                items = self._strip_trailing_signoff_boilerplate(items)
+            if not items:
+                return
 
             paragraphs = self._split_lines_into_paragraphs(items, self.max_chunk_size)
             if not paragraphs:
@@ -354,9 +446,9 @@ class LegalStructuralChunker(BaseChunker):
                 extra_meta: dict[str, Any] = {}
                 if is_root_preamble:
                     extra_meta = self._extract_preamble_metadata(body)
-                    body = self._strip_ceremonial_boilerplate(body)
-                    if not body:
-                        continue
+                body = self._strip_ceremonial_boilerplate(body)
+                if not body:
+                    continue
                 meta = build_chunk_metadata(body, p_start, p_end)
                 meta.update(extra_meta)
                 chunks.append(
@@ -409,7 +501,8 @@ class LegalStructuralChunker(BaseChunker):
                     flush_article_chunk()
                     reset_scope("article")
                     art_num = int(art_match.group(1))
-                    art_title = (art_match.group(2) or "").strip(": .-")
+                    raw_title = (art_match.group(2) or "").strip()
+                    art_title = raw_title.strip(": .-")
                     if art_title and not art_title.endswith((".", ":", "!", "?")) and line_idx < len(lines):
                         next_clean = strip_markdown_markers(lines[line_idx])
                         if (
@@ -424,6 +517,9 @@ class LegalStructuralChunker(BaseChunker):
                             and not next_clean.endswith((".", ":", ";", "!", "?"))
                         ):
                             art_title = f"{art_title} {next_clean}"
+                    # Inline full enacting sentences (e.g. "Điều 2. Quyết định này có hiệu lực...") are body text, not short titles
+                    if raw_title.endswith((".", "./.", "!", "?")) and len(art_title) > 85:
+                        art_title = ""
                     state["article_no"] = art_num
                     state["article_title"] = art_title or None
                     state["article"] = f"Điều {art_num}" + (f": {art_title}" if art_title else "")
@@ -450,12 +546,14 @@ class LegalStructuralChunker(BaseChunker):
                         peeled.append(article_lines.pop())
                         title_count += 1
                     peeled.reverse()
+                    self._pop_trailing_preheaders(article_lines)
 
                     flush_article_chunk()
                     reset_scope("root")
                     article_lines.extend(peeled)
                     article_lines.append((page_number, stripped))
                 elif REGULATION_START_PATTERN.match(clean_line) and state["article"]:
+                    self._pop_trailing_preheaders(article_lines)
                     flush_article_chunk()
                     reset_scope("root")
                     article_lines.append((page_number, stripped))
@@ -472,4 +570,8 @@ class LegalStructuralChunker(BaseChunker):
                     article_lines.append((page_number, stripped))
 
         flush_article_chunk()
-        return chunks
+        return self.postprocess_chunks(
+            chunks,
+            max_chunk_size=self.max_chunk_size,
+            max_tokens=600,
+        )

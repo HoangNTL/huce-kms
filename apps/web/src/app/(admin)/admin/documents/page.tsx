@@ -43,6 +43,7 @@ import {
   DocumentStatusBadge,
   DocumentUploadModal,
   DocumentEditModal,
+  DocumentReprocessDialog,
   documentService,
   type DocumentMetadata,
 } from "@/features/documents"
@@ -77,6 +78,7 @@ export default function AdminDocumentsPage() {
   // Delete Confirmation Dialog State
   const [deleteTarget, setDeleteTarget] = React.useState<{ id: string | number; title: string } | null>(null)
   const [isDeleting, setIsDeleting] = React.useState(false)
+  const [reprocessTarget, setReprocessTarget] = React.useState<DocumentMetadata | null>(null)
 
   // Edit Modal State
   const [editTarget, setEditTarget] = React.useState<DocumentMetadata | null>(null)
@@ -137,7 +139,7 @@ export default function AdminDocumentsPage() {
     }
   }, [currentPage, pageSize, searchTerm, categoryFilter, statusFilter, refreshKey])
 
-  // Poll gently every 3s while any visible document is still processing/pending
+  // Poll every 5s while any visible document is still processing/pending (paused when tab is hidden)
   const hasInFlightDocs = React.useMemo(
     () =>
       documents.some(
@@ -148,19 +150,31 @@ export default function AdminDocumentsPage() {
 
   React.useEffect(() => {
     if (!hasInFlightDocs) return
-    const timer = setInterval(() => {
+    const triggerRefresh = () => {
+      if (typeof document !== "undefined" && document.hidden) return
       setRefreshKey((k) => k + 1)
-    }, 3000)
-    return () => clearInterval(timer)
+    }
+    const timer = setInterval(triggerRefresh, 5000)
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        setRefreshKey((k) => k + 1)
+      }
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener("visibilitychange", onVisibilityChange)
+    }
   }, [hasInFlightDocs])
 
-  const handleProcessDocument = async (doc: DocumentMetadata) => {
+  const executeProcessDocument = async (doc: DocumentMetadata, forceOcr = false) => {
     setProcessingId(String(doc.id))
     try {
-      await documentService.processDocument(doc.id)
+      await documentService.processDocument(doc.id, forceOcr)
       toast.info("Đang xử lý tài liệu", {
         description: `Tài liệu "${doc.title}" đã được đưa vào hàng đợi lập chỉ mục nền.`,
       })
+      setReprocessTarget(null)
       setRefreshKey((k) => k + 1)
     } catch (err) {
       toast.error("Không thể xử lý tài liệu", {
@@ -169,6 +183,14 @@ export default function AdminDocumentsPage() {
     } finally {
       setProcessingId(null)
     }
+  }
+
+  const handleProcessDocument = (doc: DocumentMetadata) => {
+    if (doc.status === DocumentStatus.INDEXED) {
+      setReprocessTarget(doc)
+      return
+    }
+    void executeProcessDocument(doc, false)
   }
 
   const handleConfirmDelete = async () => {
@@ -415,6 +437,7 @@ export default function AdminDocumentsPage() {
                         <TableCell className="text-right pr-5">
                           <div className="flex items-center justify-end gap-1">
                             {(doc.status === DocumentStatus.FAILED ||
+                              doc.status === DocumentStatus.INDEXED ||
                               doc.status === DocumentStatus.UPLOADED ||
                               doc.status === DocumentStatus.PENDING) && (
                               <Button
@@ -423,8 +446,16 @@ export default function AdminDocumentsPage() {
                                 onClick={() => handleProcessDocument(doc)}
                                 disabled={processingId === String(doc.id)}
                                 className="h-7 w-7 rounded-lg text-brand-primary hover:bg-brand-primary/10"
-                                title={doc.status === DocumentStatus.FAILED ? "Xử lý lại" : "Lập chỉ mục"}
-                                aria-label={doc.status === DocumentStatus.FAILED ? "Xử lý lại" : "Lập chỉ mục"}
+                                title={
+                                  doc.status === DocumentStatus.FAILED || doc.status === DocumentStatus.INDEXED
+                                    ? "Xử lý lại"
+                                    : "Lập chỉ mục"
+                                }
+                                aria-label={
+                                  doc.status === DocumentStatus.FAILED || doc.status === DocumentStatus.INDEXED
+                                    ? "Xử lý lại"
+                                    : "Lập chỉ mục"
+                                }
                               >
                                 <RotateCcw className="h-3.5 w-3.5" />
                               </Button>
@@ -541,6 +572,20 @@ export default function AdminDocumentsPage() {
         onSuccess={() => {
           setEditTarget(null)
           setRefreshKey((k) => k + 1)
+        }}
+      />
+
+      {/* Re-process Confirmation Dialog for INDEXED documents */}
+      <DocumentReprocessDialog
+        open={Boolean(reprocessTarget)}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) setReprocessTarget(null)
+        }}
+        documentTitle={reprocessTarget?.title}
+        fileType={reprocessTarget?.file_type}
+        isSubmitting={Boolean(reprocessTarget && processingId === String(reprocessTarget.id))}
+        onConfirm={(forceOcr) => {
+          if (reprocessTarget) void executeProcessDocument(reprocessTarget, forceOcr)
         }}
       />
     </div>

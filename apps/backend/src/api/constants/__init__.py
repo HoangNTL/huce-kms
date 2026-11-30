@@ -1,4 +1,5 @@
 from api.constants.enums import (
+    DOCUMENT_CONTENT_TYPES,
     ChunkStrategy,
     CrawlItemStatus,
     CrawlSessionStatus,
@@ -11,9 +12,12 @@ from api.constants.enums import (
     ReviewQueueStatus,
     StorageBackend,
     UserRole,
+    get_content_type_for_filename,
 )
 
 __all__ = [
+    "DOCUMENT_CONTENT_TYPES",
+    "get_content_type_for_filename",
     "DocumentStatus",
     "DocumentSourceType",
     "UserRole",

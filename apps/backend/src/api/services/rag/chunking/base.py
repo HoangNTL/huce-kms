@@ -256,6 +256,176 @@ class BaseChunker(ABC):
                 parts.append(part)
 
             step_back = max(0, cut_idx - overlap) if (overlap > 0 and len(part) > overlap) else cut_idx
+            if overlap > 0 and step_back < cut_idx:
+                # Align overlap start to a sentence or line boundary so the next chunk never starts mid-sentence
+                slice_tail = remaining[step_back:cut_idx]
+                aligned_offset = None
+                for sent_sep in ["\n", ". ", "! ", "? "]:
+                    pos = slice_tail.find(sent_sep)
+                    if pos != -1 and pos + len(sent_sep) < len(slice_tail):
+                        aligned_offset = step_back + pos + len(sent_sep)
+                        break
+                step_back = aligned_offset if aligned_offset is not None else cut_idx
             remaining = remaining[step_back or cut_idx :].strip()
 
         return parts
+
+    @staticmethod
+    def is_placeholder_noise(text: str) -> bool:
+        """Return True for meaningless template placeholders like '1.1... xx\\n1.2... xx'."""
+        stripped = text.strip()
+        if not stripped:
+            return True
+        # Remove numbering, punctuation, dots, ellipsis, whitespace, and literal 'xx' placeholders
+        reduced = re.sub(r"(?:\b\d+(?:\.\d+)*\b|\bx{2,}\b|[\s.,:;…\-_/|()]+)", "", stripped, flags=re.IGNORECASE)
+        return len(reduced) == 0
+
+    @classmethod
+    def postprocess_chunks(
+        cls,
+        chunks: list[dict[str, Any]],
+        max_chunk_size: int = 1600,
+        max_tokens: int = 600,
+        min_chars: int = 100,
+        min_tokens: int = 50,
+        deduplicate: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Drop placeholder noise & duplicate hashes, and merge tiny non-substantive chunks safely."""
+        if not chunks:
+            return []
+
+        # 1. Filter out meaningless placeholders and exact duplicate content hashes within the same document
+        filtered: list[dict[str, Any]] = []
+        seen_hashes: set[str] = set()
+        for c in chunks:
+            content = str(c.get("content") or "").strip()
+            if cls.is_placeholder_noise(content):
+                continue
+            c_hash = c.get("content_hash")
+            if deduplicate and c_hash and c_hash in seen_hashes:
+                continue
+            if c_hash:
+                seen_hashes.add(c_hash)
+            filtered.append(c)
+
+        if not filtered:
+            return []
+
+        def _is_enacting_boilerplate(chunk: dict[str, Any]) -> bool:
+            content = str(chunk.get("content") or "").strip()
+            meta = chunk.get("metadata") or {}
+            if meta.get("chapter") or meta.get("appendix_no"):
+                return False
+            if meta.get("article_no") not in (2, 3):
+                return False
+            lowered = content.lower()
+            return len(content) < 80 and (
+                "có hiệu lực" in lowered or "hiệu lực thi hành" in lowered
+            )
+
+        def _is_tiny_mergeable(chunk: dict[str, Any]) -> bool:
+            content = str(chunk.get("content") or "").strip()
+            tok = int(chunk.get("token_count") or cls.estimate_tokens(content))
+            meta = chunk.get("metadata") or {}
+            ctype = meta.get("chunk_type")
+            if ctype in ("toc", "table", "preamble"):
+                return False
+            if cls.is_markdown_table(content):
+                return False
+            # Legal chunks with explicit article_no: only merge short cover enacting boilerplate
+            if meta.get("article_no") is not None:
+                return _is_enacting_boilerplate(chunk)
+            # Standalone chapter/section heading-only chunk (e.g. "ĐIỀU KHOẢN THI HÀNH")
+            if meta.get("chapter") and len(content) < 80:
+                return True
+            if meta.get("appendix_no"):
+                return False
+            # General / recursive prose chunks
+            return len(content) < min_chars or tok < min_tokens
+
+        def _can_merge(a: dict[str, Any], b: dict[str, Any]) -> bool:
+            ma = a.get("metadata") or {}
+            mb = b.get("metadata") or {}
+            for forbidden in ("toc", "table", "preamble"):
+                if ma.get("chunk_type") == forbidden or mb.get("chunk_type") == forbidden:
+                    return False
+            if cls.is_markdown_table(a["content"]) or cls.is_markdown_table(b["content"]):
+                return False
+            # Never merge across languages
+            if ma.get("language") and mb.get("language") and ma.get("language") != mb.get("language"):
+                return False
+            # Never merge across appendices
+            if ma.get("appendix_no") != mb.get("appendix_no"):
+                return False
+            # Never merge across chapters when both have explicit chapters
+            if ma.get("chapter") and mb.get("chapter") and ma.get("chapter") != mb.get("chapter"):
+                return False
+            # Never merge an enacting article into a non-article attached regulation or vice versa
+            if (ma.get("article_no") is not None) != (mb.get("article_no") is not None):
+                # Allow ONLY standalone chapter heading-only chunk merging forward into its first article
+                a_is_heading_only = ma.get("article_no") is None and bool(ma.get("chapter")) and len(a["content"].strip()) < 80
+                if not a_is_heading_only:
+                    return False
+            # Never merge an enacting clause into an article that has a chapter
+            if ma.get("article_no") is not None and mb.get("article_no") is not None:
+                if bool(ma.get("chapter")) != bool(mb.get("chapter")):
+                    return False
+            combined_content = f"{a['content']}\n\n{b['content']}".strip()
+            if len(combined_content) > max_chunk_size:
+                return False
+            if cls.estimate_tokens(combined_content) > max_tokens:
+                return False
+            return True
+
+        def _merge_pair(first: dict[str, Any], second: dict[str, Any], prefer_second_meta: bool = False) -> dict[str, Any]:
+            merged_content = f"{first['content']}\n\n{second['content']}".strip()
+            p_start = min(int(first.get("page_start", 1)), int(second.get("page_start", 1)))
+            p_end = max(int(first.get("page_end", p_start)), int(second.get("page_end", p_start)))
+            primary = second if prefer_second_meta else first
+            secondary = first if prefer_second_meta else second
+            merged_meta = dict(secondary.get("metadata") or {})
+            merged_meta.update(primary.get("metadata") or {})
+            merged_meta["page_start"] = p_start
+            merged_meta["page_end"] = p_end
+            ctx = primary.get("context") or secondary.get("context") or ""
+            hp = primary.get("heading_path") or secondary.get("heading_path") or ""
+            return cls._make_chunk(
+                chunk_index=0,
+                content=merged_content,
+                page_start=p_start,
+                page_end=p_end,
+                heading_path=hp,
+                context=ctx,
+                metadata=merged_meta,
+            )
+
+        # 2. Merge tiny heading-only or enacting-boilerplate chunks into adjacent chunks
+        merged: list[dict[str, Any]] = []
+        i = 0
+        while i < len(filtered):
+            cur = filtered[i]
+            cur_meta = cur.get("metadata") or {}
+            if _is_tiny_mergeable(cur):
+                # Standalone heading without article_no (e.g. "ĐIỀU KHOẢN THI HÀNH"): prefer merging forward
+                is_heading_only = cur_meta.get("article_no") is None and len(cur["content"].strip()) < 80
+                if is_heading_only and i + 1 < len(filtered) and _can_merge(cur, filtered[i + 1]):
+                    merged.append(_merge_pair(cur, filtered[i + 1], prefer_second_meta=True))
+                    i += 2
+                    continue
+                # Otherwise try merging backward into previous chunk (e.g. Điều 1/2/3 enacting clauses)
+                if merged and _can_merge(merged[-1], cur):
+                    merged[-1] = _merge_pair(merged[-1], cur, prefer_second_meta=False)
+                    i += 1
+                    continue
+                # Fallback: try merging forward
+                if i + 1 < len(filtered) and _can_merge(cur, filtered[i + 1]):
+                    merged.append(_merge_pair(cur, filtered[i + 1], prefer_second_meta=True))
+                    i += 2
+                    continue
+            merged.append(cur)
+            i += 1
+
+        # 3. Re-assign sequential chunk_index
+        for idx, c in enumerate(merged):
+            c["chunk_index"] = idx
+        return merged

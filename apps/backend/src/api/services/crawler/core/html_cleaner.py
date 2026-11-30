@@ -97,7 +97,7 @@ class HtmlCleaner:
             for elem in soup.select(selector):
                 elem.decompose()
 
-        # 3. Locate primary article container
+        # 3. Locate primary article container via known selectors
         content_element: Tag | None = None
         for selector in cls.CONTENT_CANDIDATE_SELECTORS:
             found = soup.select_one(selector)
@@ -105,11 +105,43 @@ class HtmlCleaner:
                 content_element = found
                 break
 
-        if not content_element:
-            content_element = soup.body or soup
+        if content_element is not None:
+            cleaned_html = str(content_element)
+            return CleanedHtmlResult(
+                main_content_html=cleaned_html,
+                soup=BeautifulSoup(cleaned_html, "lxml"),
+            )
 
-        # Clean any remaining empty divs/spans
-        cleaned_html = str(content_element)
+        # 4. Fallback to trafilatura main-content extraction when site layout uses unknown CSS classes
+        extracted_html: str | None = None
+        try:
+            extracted_html = trafilatura.extract(
+                html,
+                url=url,
+                output_format="html",
+                include_links=True,
+                include_tables=True,
+                include_images=True,
+            )
+        except Exception:
+            extracted_html = None
+
+        if extracted_html and len(BeautifulSoup(extracted_html, "lxml").get_text(" ", strip=True)) >= 40:
+            isolated_soup = BeautifulSoup(extracted_html, "lxml")
+            # Preserve any Google Drive/Docs preview iframes that trafilatura strips
+            body_tag = isolated_soup.body or isolated_soup
+            for iframe in soup.find_all("iframe"):
+                src = str(iframe.get("src", "")).lower()
+                if "drive.google.com" in src or "docs.google.com" in src:
+                    body_tag.append(iframe)
+            cleaned_html = str(body_tag)
+            return CleanedHtmlResult(
+                main_content_html=cleaned_html,
+                soup=BeautifulSoup(cleaned_html, "lxml"),
+            )
+
+        fallback_element = soup.body or soup
+        cleaned_html = str(fallback_element)
         isolated_soup = BeautifulSoup(cleaned_html, "lxml")
 
         return CleanedHtmlResult(

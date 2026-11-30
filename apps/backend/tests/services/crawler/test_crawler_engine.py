@@ -56,3 +56,34 @@ class TestCrawlerEngine(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.artifact_dir.exists())
         self.assertTrue((result.artifact_dir / "content.md").exists())
         self.assertTrue((result.artifact_dir / "metadata.json").exists())
+
+    @patch("api.services.crawler.core.fetcher.HttpFetcher.fetch_html", new_callable=AsyncMock)
+    async def test_crawl_direct_pdf_url_saves_binary_cleanly(self, mock_fetch):
+        mock_fetch.return_value = FetchResponse(
+            status_code=200,
+            html="",
+            final_url="https://daotao.huce.edu.vn/files/QD_1053.pdf",
+            content_type="application/pdf",
+            raw_bytes=b"%PDF-1.5 direct binary pdf content",
+        )
+        result = await self.engine.crawl_url("https://daotao.huce.edu.vn/files/QD_1053.pdf")
+        self.assertEqual(result.status, "success")
+        self.assertEqual(result.pdf_count, 1)
+        self.assertTrue((result.artifact_dir / "pdfs" / "QD_1053.pdf").exists())
+        md_text = (result.artifact_dir / "content.md").read_text(encoding="utf-8")
+        self.assertIn("QD_1053.pdf", md_text)
+
+    @patch("api.services.crawler.core.fetcher.HttpFetcher.fetch_html", new_callable=AsyncMock)
+    async def test_crawl_direct_image_url_saves_image_cleanly(self, mock_fetch):
+        mock_fetch.return_value = FetchResponse(
+            status_code=200,
+            html="",
+            final_url="https://ctsv.huce.edu.vn/uploads/thong-bao.png",
+            content_type="image/png",
+            raw_bytes=b"\x89PNG\r\n\x1a\nfake-png-content",
+        )
+        result = await self.engine.crawl_url("https://ctsv.huce.edu.vn/uploads/thong-bao.png")
+        self.assertEqual(result.status, "success")
+        self.assertEqual(result.image_count, 1)
+        self.assertEqual(result.pdf_count, 0)
+        self.assertTrue((result.artifact_dir / "images" / "thong-bao.png").exists())

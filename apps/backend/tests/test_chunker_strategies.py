@@ -1,6 +1,7 @@
 import unittest
 
 from api.services.rag.chunker import LegalStructuralChunker, TextChunker
+from api.services.rag.cleaner import TextCleaner
 
 
 class TestChunkerStrategies(unittest.TestCase):
@@ -475,6 +476,150 @@ class TestChunkerStrategies(unittest.TestCase):
         for fc in form_chunks:
             self.assertIsNone(fc["metadata"].get("article_no"))
             self.assertFalse(fc["content"].rstrip().endswith("| | | SV | LỚP |"))
+
+    def test_markdown_header_chunker_auto_selected_and_preserves_hierarchy(self):
+        md_content = (
+            "# Thông báo học bổng khuyến khích học tập 2026\n\n"
+            "Nhà trường triển khai xét cấp học bổng học kỳ I.\n\n"
+            "## Đối tượng và điều kiện\n\n"
+            "Sinh viên chính quy đạt điểm trung bình học kỳ từ 3.2 trở lên.\n\n"
+            "### Mức học bổng\n\n"
+            "| Loại | Mức hỗ trợ |\n"
+            "| --- | --- |\n"
+            "| Xuất sắc | 120% học phí |\n"
+            "| Giỏi | 100% học phí |\n\n"
+            "## Thời hạn nộp hồ sơ\n\n"
+            "Hạn cuối nộp hồ sơ tại Phòng Công tác sinh viên là ngày 15/10/2026."
+        )
+        pages = [{"page_number": 1, "text": md_content}]
+
+        chunks = LegalStructuralChunker(
+            document_title="Thông báo học bổng khuyến khích học tập 2026",
+            max_chunk_size=600,
+        ).chunk_pages(pages)
+
+        self.assertEqual(len(chunks), 4)
+        self.assertEqual(chunks[0]["metadata"].get("chunk_type"), "markdown_section")
+        self.assertEqual(chunks[1]["heading_path"], "Thông báo học bổng khuyến khích học tập 2026 > Đối tượng và điều kiện")
+        # Context must not duplicate document_title when H1 equals document_title
+        self.assertEqual(
+            chunks[1]["context"],
+            "Thông báo học bổng khuyến khích học tập 2026 > Đối tượng và điều kiện",
+        )
+        self.assertIn("Mức học bổng", chunks[2]["heading_path"])
+        self.assertIn("| Xuất sắc | 120% học phí |", chunks[2]["content"])
+        self.assertEqual(chunks[3]["metadata"].get("section"), "Thời hạn nộp hồ sơ")
+
+    def test_recursive_chunker_merges_across_page_boundaries_with_page_span(self):
+        pages = [
+            {"page_number": 1, "text": "Đoạn mở đầu ở cuối trang 1 trình bày tổng quan chương trình."},
+            {"page_number": 2, "text": "Đoạn tiếp nối ở đầu trang 2 giải thích chi tiết điều kiện áp dụng."},
+        ]
+        chunks = TextChunker.chunk_with_strategy(
+            pages=pages,
+            strategy="recursive",
+            document_title="Hướng dẫn chung",
+            chunk_size=500,
+            chunk_overlap=50,
+        )
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0]["page_start"], 1)
+        self.assertEqual(chunks[0]["page_end"], 2)
+        self.assertIn("cuối trang 1", chunks[0]["content"])
+        self.assertIn("đầu trang 2", chunks[0]["content"])
+
+    def test_decision_dieu3_strips_trailing_attached_regulation_ceremonial_header(self):
+        pages = [
+            {
+                "page_number": 1,
+                "text": (
+                    "CỘNG HOÀ XÃ HỘI CHỦ NGHĨA VIỆT NAM\n"
+                    "Độc lập – Tự do – Hạnh phúc\n"
+                    "Số: 1486/QĐ-ĐHXDHN\n"
+                    "Hà Nội, ngày 06 tháng 11 năm 2023\n"
+                    "QUYẾT ĐỊNH\n\n"
+                    "Điều 1. Ban hành quy chế.\n\n"
+                    "Điều 3. Chịu trách nhiệm thi hành Quyết định này.\n"
+                    "PHÓ HIỆU TRƯỞNG\n"
+                    "PGS. TS. Phạm Xuân Anh\n"
+                    "BỘ GIÁO DỤC VÀ ĐÀO TẠO\n"
+                    "TRƯỜNG ĐẠI HỌC XÂY DỰNG HÀ NỘI"
+                ),
+            },
+            {
+                "page_number": 2,
+                "text": (
+                    "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\n"
+                    "Độc lập – Tự do – Hạnh phúc\n\n"
+                    "QUY CHẾ ĐÀO TẠO\n"
+                    "(Ban hành kèm theo quyết định số 1486/QĐ-ĐHXDHN)\n\n"
+                    "Điều 1. Phạm vi điều chỉnh\n"
+                    "Quy chế này áp dụng cho sinh viên."
+                ),
+            },
+        ]
+        chunks = LegalStructuralChunker(document_title="QĐ 1486", max_chunk_size=1200).chunk_pages(pages)
+        self.assertNotIn("CỘNG HOÀ", chunks[0]["content"])
+        dieu3 = next(c for c in chunks if "Điều 3" in c["heading_path"])
+        self.assertNotIn("CỘNG HÒA", dieu3["content"])
+        self.assertNotIn("Độc lập", dieu3["content"])
+        self.assertNotIn("BỘ GIÁO DỤC VÀ ĐÀO TẠO", dieu3["content"])
+        self.assertNotIn("TRƯỜNG ĐẠI HỌC XÂY DỰNG HÀ NỘI", dieu3["content"])
+
+    def test_signoff_amendment_preheader_long_inline_title_and_table_br_cleanup(self):
+        pages = [
+            {
+                "page_number": 1,
+                "text": (
+                    "BỘ GIÁO DỤC VÀ ĐÀO TẠO\n"
+                    "TRƯỜNG ĐẠI HỌC XÂY DỰNG HÀ NỘI\n"
+                    "Số: 566/QĐ-ĐHXDHN\n"
+                    "Hà Nội, ngày 10 tháng 5 năm 2023\n"
+                    "QUYẾT ĐỊNH:\n\n"
+                    "Điều 2. Quyết định này có hiệu lực thi hành từ ngày ký và thay thế cho Quyết định số 377/2023/QĐ-ĐHXDHN ngày 22 tháng 3 năm 2023 về việc ban hành quy chế.\n\n"
+                    "Điều 3. Các ông/bà Trưởng phòng chịu trách nhiệm thi hành Quyết định này./.\n\n"
+                    "Nơi nhận:\n"
+                    "- Như điều 3;\n"
+                    "- Lưu: VT, QLĐT.\n\n"
+                    "KT. HIỆU TRƯỞNG\n"
+                    "PHÓ HIỆU TRƯỞNG\n"
+                    "(Đã ký)\n"
+                    "PGS. TS. Phạm Xuân Anh\n"
+                    "BỘ GIÁO DỤC VÀ ĐÀO TẠO\n"
+                    "TRƯỜNG ĐẠI HỌC XÂY DỰNG HÀ NỘI"
+                ),
+            },
+            {
+                "page_number": 2,
+                "text": (
+                    "ĐIỀU CHỈNH QUY CHẾ TUYỂN SINH VÀ ĐÀO TẠO TRÌNH ĐỘ THẠC SĨ\n"
+                    "(Ban hành kèm theo Quyết định số 566/QĐ-ĐHXDHN)\n\n"
+                    "Điều 4. Công nhận kết quả học tập\n"
+                    "1. Sinh viên được xét chuyển tối đa 15 tín chỉ.\n\n"
+                    "Phụ lục 1\n"
+                    "| | |\n"
+                    "| :--- | :--- |\n"
+                    "| Bước 1 | Xác nhận điều kiện.<br><br>Đăng ký trực tuyến. |"
+                ),
+            },
+        ]
+        cleaned_pages = TextCleaner.clean_pages(pages)
+        self.assertNotIn("<br>", cleaned_pages[1]["cleaned_text"])
+        self.assertIn("| Bước 1 | Xác nhận điều kiện. Đăng ký trực tuyến. |", cleaned_pages[1]["cleaned_text"])
+
+        chunks = LegalStructuralChunker(document_title="QĐ 566", max_chunk_size=1200).chunk_pages(cleaned_pages)
+        dieu2 = next(c for c in chunks if "Điều 2" in c["heading_path"])
+        self.assertEqual(dieu2["heading_path"], "Điều 2")
+        self.assertIsNone(dieu2["metadata"].get("article_title"))
+
+        dieu3 = next(c for c in chunks if "Điều 3" in c["heading_path"])
+        self.assertNotIn("Nơi nhận", dieu3["content"])
+        self.assertNotIn("PHÓ HIỆU TRƯỞNG", dieu3["content"])
+        self.assertNotIn("Phạm Xuân Anh", dieu3["content"])
+        self.assertNotIn("BỘ GIÁO DỤC VÀ ĐÀO TẠO", dieu3["content"])
+
+        amendment = next(c for c in chunks if "ĐIỀU CHỈNH QUY CHẾ" in c["content"])
+        self.assertNotIn("Điều 3", amendment["context"])
 
 
 if __name__ == "__main__":

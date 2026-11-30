@@ -296,3 +296,28 @@ class CrawlItemStatus(IntEnum):
         if norm not in mapping:
             raise ValueError(f"Invalid CrawlItemStatus '{val}'. Must be one of: {list(mapping.keys())}")
         return mapping[norm]
+
+
+DOCUMENT_CONTENT_TYPES: dict[str, str] = {
+    ".pdf": "application/pdf",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/markdown; charset=utf-8",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
+
+
+def get_content_type_for_filename(file_name_or_type: str, default: str = "application/octet-stream") -> str:
+    """Resolve HTTP Content-Type from a filename, extension, or file_type string."""
+    val = (file_name_or_type or "").strip().lower()
+    if not val:
+        return default
+    if "." in val:
+        ext = f".{val.rsplit('.', 1)[-1]}"
+    else:
+        ext = f".{val}"
+    return DOCUMENT_CONTENT_TYPES.get(ext, default)

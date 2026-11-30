@@ -1,14 +1,16 @@
+import asyncio
 import hashlib
 import json
 import logging
 import re
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import update
 
-from api.constants.enums import DocumentSourceType, DocumentStatus
+from api.constants.enums import DocumentSourceType, DocumentStatus, get_content_type_for_filename
 from api.core.config import settings
 from api.core.database import uuid7
 from api.models.crawl_session import CrawlSessionItem
@@ -44,6 +46,18 @@ class CrawlIngestionAdapter:
         hasher = hashlib.sha256()
         hasher.update(data)
         return hasher.hexdigest()
+
+    @staticmethod
+    def compute_canonical_markdown_hash(markdown_content: str) -> str:
+        """Hash normalized article body ignoring volatile crawl URL/timestamp header lines."""
+        normalized = re.sub(
+            r"^(?:- \*\*(?:Nguồn|Ngày crawl):?\*\*[^\n]*\n?)+",
+            "",
+            markdown_content.strip(),
+            flags=re.MULTILINE,
+        )
+        normalized = re.sub(r"\s+", " ", normalized).strip().lower()
+        return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
     @staticmethod
     def is_meaningful_markdown(content: str, min_text_chars: int = 40) -> bool:
@@ -127,16 +141,21 @@ class CrawlIngestionAdapter:
         self,
         markdown_content: str,
         image_files: list[Path],
+        require_scan_geometry: bool = True,
     ) -> str:
-        """If markdown has image attachments and is not yet enriched, transcribe them via Gemini Vision OCR."""
+        """If markdown has image attachments and is not yet enriched, transcribe them via Vision OCR."""
         if not image_files or not self._has_ocr_provider():
             return markdown_content
 
         if "## Nội dung trích xuất từ văn bản đính kèm" in markdown_content:
             return markdown_content
 
-        # Filter: only transcribe images that match scanned document geometry (A4 portrait)
-        candidate_scans = [img for img in image_files if self.is_scanned_document_image(img)]
+        # Filter HTML-embedded images by scanned A4 geometry; direct-crawled image files always qualify
+        candidate_scans = (
+            [img for img in image_files if self.is_scanned_document_image(img)]
+            if require_scan_geometry
+            else list(image_files)
+        )
         if not candidate_scans:
             logger.info(
                 "No scanned document candidates detected among %d image attachments; skipping OCR.",
@@ -154,22 +173,26 @@ class CrawlIngestionAdapter:
                 ".webp": "image/webp",
             }
 
-            ocr_sections = []
-            for img_path in candidate_scans:
+            semaphore = asyncio.Semaphore(max(1, settings.OCR_MAX_CONCURRENCY))
+
+            async def _ocr_single(img_path: Path) -> str | None:
                 try:
-                    img_bytes = img_path.read_bytes()
+                    img_bytes = await asyncio.to_thread(img_path.read_bytes)
                     mime = mime_types.get(img_path.suffix.lower(), "image/png")
                     extracted_text = await ocr_manager.ocr_image_bytes(
                         image_bytes=img_bytes,
                         mime_type=mime,
+                        semaphore=semaphore,
                         context_label=f"scanned document '{img_path.name}'",
                     )
                     if extracted_text and len(extracted_text.strip()) > 40:
-                        ocr_sections.append(
-                            f"### Văn bản trích xuất từ ảnh ({img_path.name}):\n\n{extracted_text.strip()}"
-                        )
+                        return f"### Văn bản trích xuất từ ảnh ({img_path.name}):\n\n{extracted_text.strip()}"
                 except Exception as e:
                     logger.warning("Failed to OCR image attachment '%s': %s", img_path.name, e)
+                return None
+
+            raw_sections = await asyncio.gather(*(_ocr_single(p) for p in candidate_scans))
+            ocr_sections = [s for s in raw_sections if s]
 
             if ocr_sections:
                 return (
@@ -189,37 +212,59 @@ class CrawlIngestionAdapter:
         auto_publish: bool = False,
         created_by_id: UUID | None = None,
         uploader_id: UUID | None = None,
+        seen_md_hashes: set[str] | None = None,
     ) -> list[IngestItemResult]:
         """Ingest a single page's Markdown and attached PDFs into the document system."""
         actual_creator_id = created_by_id or uploader_id
         payload = CrawlArtifactReader.read_page(page_dir)
         results: list[IngestItemResult] = []
 
-        # 1. Enrich Markdown with OCR from scanned images if present
+        # 1. Enrich Markdown with OCR from scanned images (or direct-crawled image URLs)
         enriched_markdown = payload.markdown_content
         if payload.image_files:
             enriched_markdown = await self.enrich_markdown_with_ocr(
                 markdown_content=payload.markdown_content,
                 image_files=payload.image_files,
+                require_scan_geometry=(payload.metadata.source.type != "file"),
             )
 
-        # 2. Process Markdown Document (filter out empty/stub wrapper pages)
+        # 2. Process Markdown Document (filter out empty/stub wrapper pages & cross-URL mirrors)
         md_result: IngestItemResult | None = None
         if self.is_meaningful_markdown(enriched_markdown):
-            md_bytes = enriched_markdown.encode("utf-8")
+            canonical_md_hash = self.compute_canonical_markdown_hash(enriched_markdown)
             md_name = f"{page_dir.name}_content.md"
             md_title = payload.metadata.content.title.strip() or f"Bài viết {payload.metadata.source.url}"
-            md_result = await self._ingest_file(
-                file_bytes=md_bytes,
-                file_name=md_name,
-                title=md_title,
-                file_type="md",
-                source_url=payload.metadata.source.url,
-                category_id=category_id,
-                created_by_id=actual_creator_id,
-                auto_publish=auto_publish,
-            )
-            results.append(md_result)
+            if seen_md_hashes is not None and canonical_md_hash in seen_md_hashes:
+                logger.info(
+                    "Skipping mirrored markdown article for '%s' (identical normalized body already ingested in session).",
+                    payload.metadata.source.url,
+                )
+                results.append(
+                    IngestItemResult(
+                        title=md_title,
+                        file_name=md_name,
+                        file_type="md",
+                        source_url=payload.metadata.source.url,
+                        status="skipped",
+                        chunks_count=0,
+                        error="Trùng nội dung bài viết từ một URL khác trong cùng phiên crawl.",
+                    )
+                )
+            else:
+                md_bytes = enriched_markdown.encode("utf-8")
+                md_result = await self._ingest_file(
+                    file_bytes=md_bytes,
+                    file_name=md_name,
+                    title=md_title,
+                    file_type="md",
+                    source_url=payload.metadata.source.url,
+                    category_id=category_id,
+                    created_by_id=actual_creator_id,
+                    auto_publish=auto_publish,
+                )
+                if seen_md_hashes is not None and md_result.status in ("uploaded", "indexed", "skipped"):
+                    seen_md_hashes.add(canonical_md_hash)
+                results.append(md_result)
         else:
             logger.info(
                 "Skipping stub markdown for page '%s' (no substantive text content to index).",
@@ -239,30 +284,31 @@ class CrawlIngestionAdapter:
 
         parent_doc_id = md_result.document_id if md_result and md_result.document_id else None
 
-        # 3. Process Attached PDFs
-        for pdf_path in payload.pdf_files:
+        # 3. Process Attached Documents (.pdf, .docx, .xlsx)
+        for doc_path in payload.pdf_files:
             try:
-                pdf_bytes = pdf_path.read_bytes()
-                raw_pdf_title = f"{payload.metadata.content.title.strip()} - Phụ lục ({pdf_path.name})"
-                pdf_title = (raw_pdf_title[:251] + "...") if len(raw_pdf_title) > 255 else raw_pdf_title
-                pdf_result = await self._ingest_file(
-                    file_bytes=pdf_bytes,
-                    file_name=pdf_path.name,
-                    title=pdf_title,
-                    file_type="pdf",
+                doc_bytes = doc_path.read_bytes()
+                doc_ext = doc_path.suffix.lstrip(".").lower() or "pdf"
+                raw_doc_title = f"{payload.metadata.content.title.strip()} - Phụ lục ({doc_path.name})"
+                doc_title = (raw_doc_title[:251] + "...") if len(raw_doc_title) > 255 else raw_doc_title
+                doc_result = await self._ingest_file(
+                    file_bytes=doc_bytes,
+                    file_name=doc_path.name,
+                    title=doc_title,
+                    file_type=doc_ext,
                     source_url=payload.metadata.source.url,
                     category_id=category_id,
                     created_by_id=actual_creator_id,
                     auto_publish=auto_publish,
                 )
-                results.append(pdf_result)
+                results.append(doc_result)
             except Exception as e:
-                logger.error("Failed to ingest PDF '%s': %s", pdf_path, e, exc_info=True)
+                logger.error("Failed to ingest attachment '%s': %s", doc_path, e, exc_info=True)
                 results.append(
                     IngestItemResult(
-                        title=f"Phụ lục {pdf_path.name}"[:255],
-                        file_name=pdf_path.name[:255],
-                        file_type="pdf",
+                        title=f"Phụ lục {doc_path.name}"[:255],
+                        file_name=doc_path.name[:255],
+                        file_type=doc_path.suffix.lstrip(".").lower() or "pdf",
                         source_url=payload.metadata.source.url,
                         status="failed",
                         error=str(e),
@@ -291,14 +337,7 @@ class CrawlIngestionAdapter:
                         ext = Path(clean_name).suffix
                         clean_name = clean_name[: 255 - len(ext)] + ext
 
-                    ext = Path(clean_name).suffix.lower()
-                    content_type_map = {
-                        ".jpg": "image/jpeg",
-                        ".jpeg": "image/jpeg",
-                        ".png": "image/png",
-                        ".webp": "image/webp",
-                    }
-                    content_type = content_type_map.get(ext, "image/jpeg")
+                    content_type = get_content_type_for_filename(clean_name, default="image/jpeg")
                     asset_key = f"{asset_prefix}/{clean_name}"
 
                     saved_asset_key = await self.document_service.storage_service.upload_file(
@@ -414,16 +453,7 @@ class CrawlIngestionAdapter:
         if not suffix:
             suffix = f".{file_type}" if file_type else ".txt"
 
-        content_type_map = {
-            ".pdf": "application/pdf",
-            ".txt": "text/plain; charset=utf-8",
-            ".md": "text/markdown; charset=utf-8",
-            ".jpg": "image/jpeg",
-            ".jpeg": "image/jpeg",
-            ".png": "image/png",
-            ".webp": "image/webp",
-        }
-        content_type = content_type_map.get(suffix, "application/octet-stream")
+        content_type = get_content_type_for_filename(suffix)
         now_utc = datetime.now(timezone.utc)
         doc_id = uuid7()
 
@@ -510,6 +540,7 @@ class CrawlIngestionAdapter:
         actual_creator_id = created_by_id or uploader_id
         payloads = CrawlArtifactReader.read_session(session_dir)
         all_items: list[IngestItemResult] = []
+        seen_md_hashes: set[str] = set()
 
         for p in payloads:
             try:
@@ -518,6 +549,7 @@ class CrawlIngestionAdapter:
                     category_id=category_id,
                     auto_publish=auto_publish,
                     created_by_id=actual_creator_id,
+                    seen_md_hashes=seen_md_hashes,
                 )
                 all_items.extend(page_results)
             except Exception as e:

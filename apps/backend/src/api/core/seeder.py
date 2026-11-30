@@ -89,9 +89,13 @@ async def seed_categories() -> None:
     initial_categories = [
         ("Quy chế đào tạo", "quy-che-dao-tao", "Các quy chế, quy định chung về đào tạo đại học và sau đại học"),
         ("Đồ án tốt nghiệp", "do-an-tot-nghiep", "Hướng dẫn, quy trình giao và bảo vệ đồ án tốt nghiệp"),
+        ("Tuyển sinh & Nhập học", "tuyen-sinh", "Đề án tuyển sinh, điểm chuẩn các năm và hướng dẫn nhập học"),
+        ("Khảo thí & Chuẩn đầu ra", "khao-thi-chuan-dau-ra", "Quy chế thi cử, phúc khảo, chuẩn đầu ra ngoại ngữ và tin học"),
         ("Học bổng & Khen thưởng", "hoc-bong-khen-thuong", "Tiêu chuẩn xét cấp học bổng khuyến khích và khen thưởng"),
         ("Học phí & Tài chính", "hoc-phi-tai-chinh", "Quy định mức thu học phí, miễn giảm học phí và hỗ trợ chi phí"),
         ("Công tác sinh viên", "cong-tac-sinh-vien", "Sổ tay sinh viên, chế độ chính sách và hoạt động phong trào"),
+        ("Thủ tục & Biểu mẫu", "thu-tuc-bieu-mau", "Đơn từ, bảo lưu, chuyển ngành, cấp bảng điểm và xác nhận sinh viên"),
+        ("Nghiên cứu khoa học", "nghien-cuu-khoa-hoc", "Quy định NCKH sinh viên, hội nghị khoa học và sở hữu trí tuệ"),
         ("Khác", "khac", "Các văn bản hướng dẫn và thông báo chung khác"),
     ]
 

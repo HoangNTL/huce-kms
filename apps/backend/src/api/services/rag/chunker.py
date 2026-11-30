@@ -10,8 +10,11 @@ from typing import Any
 from api.core.config import settings
 from api.services.rag.chunking import (
     BaseChunker,
+    CourseCatalogChunker,
     LegalStructuralChunker,
+    MarkdownHeaderChunker,
     RecursiveTextChunker,
+    ScheduleTableChunker,
 )
 
 
@@ -24,6 +27,12 @@ def get_chunker(
     """Instantiate and return the appropriate chunker based on requested strategy."""
     if strategy == "legal_structural":
         return LegalStructuralChunker(document_title=document_title, max_chunk_size=chunk_size)
+    if strategy == "course_catalog":
+        return CourseCatalogChunker(document_title=document_title, max_chunk_size=chunk_size)
+    if strategy == "schedule_table":
+        return ScheduleTableChunker(document_title=document_title, max_chunk_size=chunk_size)
+    if strategy == "markdown_header":
+        return MarkdownHeaderChunker(document_title=document_title, max_chunk_size=chunk_size)
     return RecursiveTextChunker(
         chunk_size=chunk_size,
         chunk_overlap=chunk_overlap,
@@ -71,8 +80,11 @@ class TextChunker(RecursiveTextChunker):
 
 __all__ = [
     "BaseChunker",
+    "CourseCatalogChunker",
+    "ScheduleTableChunker",
     "TextChunker",
     "RecursiveTextChunker",
+    "MarkdownHeaderChunker",
     "LegalStructuralChunker",
     "get_chunker",
     "chunk_with_strategy",

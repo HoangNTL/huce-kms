@@ -3,6 +3,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from sqlalchemy import text
 
 from api.core.config import settings
 from api.core.database import Base, engine
@@ -19,6 +20,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            try:
+                await conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_document_chunks_fts_simple "
+                        "ON document_chunks USING GIN "
+                        "(to_tsvector('simple', coalesce(context, '') || ' ' || content))"
+                    )
+                )
+            except Exception as idx_err:
+                logger.warning("[STARTUP] Could not ensure PostgreSQL FTS GIN index: %s", idx_err)
         logger.info("[STARTUP] Database schema verified.")
     except Exception as e:
         logger.error("[STARTUP] Database schema initialization failed: %s", e)

@@ -16,8 +16,8 @@ def setup_logging() -> None:
 
     app_log_level = logging.DEBUG if settings.DEBUG else logging.INFO
 
-    # Standard format: ISO 8601 Timestamp | Level | Logger Name | Message
-    log_format = "%(asctime)s | %(levelname)-7s | %(name)s | %(message)s"
+    # Standard format: ISO 8601 Timestamp (with ms) | Level | Logger Name | Message
+    log_format = "%(asctime)s.%(msecs)03d | %(levelname)-7s | %(name)s | %(message)s"
     date_format = "%Y-%m-%d %H:%M:%S"
 
     formatter = logging.Formatter(fmt=log_format, datefmt=date_format)

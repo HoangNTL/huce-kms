@@ -39,3 +39,26 @@ class TestHtmlCleaningAndExtraction(unittest.TestCase):
         self.assertNotIn("analytics", cleaned.main_content_html)
         self.assertIn("Chi tiết về kế hoạch và điều kiện xét tuyển", cleaned.main_content_html)
         self.assertIsNotNone(cleaned.soup)
+
+    def test_clean_uses_trafilatura_fallback_for_unknown_layout(self):
+        unknown_layout_html = """
+        <!DOCTYPE html>
+        <html>
+        <head><title>Khoa CNTT - Thông báo thực tập</title></head>
+        <body>
+            <div class="custom-top-strip">Trang chủ | Liên hệ | Sơ đồ trang</div>
+            <div class="unknown-faculty-wrapper">
+                <h1>Thông báo đăng ký thực tập tốt nghiệp đợt 1 năm 2026</h1>
+                <p>Sinh viên khóa 67 thuộc Khoa Công nghệ thông tin đăng ký thực tập tốt nghiệp trên cổng đào tạo trước ngày 20/03/2026.</p>
+                <p>Mọi thắc mắc vui lòng liên hệ văn phòng Khoa tại nhà A1 Trường Đại học Xây dựng Hà Nội.</p>
+            </div>
+            <div class="custom-bottom-bar">Copyright 2026 Khoa CNTT</div>
+        </body>
+        </html>
+        """
+        cleaned = HtmlCleaner.clean_and_isolate_content(
+            unknown_layout_html, "https://cntt.huce.edu.vn/thuc-tap-2026"
+        )
+        self.assertIn("đăng ký thực tập tốt nghiệp", cleaned.main_content_html)
+        self.assertNotIn("Sơ đồ trang", cleaned.main_content_html)
+        self.assertNotIn("Copyright 2026", cleaned.main_content_html)

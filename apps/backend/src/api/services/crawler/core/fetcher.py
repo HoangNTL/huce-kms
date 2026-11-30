@@ -14,11 +14,13 @@ logger = logging.getLogger("huce_kms.crawler.fetcher")
 
 @dataclass
 class FetchResponse:
-    """Result of an HTTP HTML fetch operation."""
+    """Result of an HTTP fetch operation (HTML or direct binary document)."""
 
     status_code: int
     html: str
     final_url: str
+    content_type: str = "text/html"
+    raw_bytes: bytes = b""
 
 
 class HttpFetcher:
@@ -125,31 +127,76 @@ class HttpFetcher:
                     for redirect_count in range(max_redirects + 1):
                         # Pre-request SSRF validation on initial URL and every redirect target
                         self.validate_url(current_url)
-                        response = await client.get(current_url)
+                        async with client.stream("GET", current_url) as response:
+                            if response.is_redirect:
+                                location = response.headers.get("Location")
+                                if not location:
+                                    raise FetchException(
+                                        f"Redirect {response.status_code} missing Location header.",
+                                        url=current_url,
+                                        status_code=response.status_code,
+                                    )
+                                current_url = str(response.url.join(location))
+                                continue
 
-                        if response.is_redirect:
-                            location = response.headers.get("Location")
-                            if not location:
+                            if response.status_code >= 400:
                                 raise FetchException(
-                                    f"Redirect {response.status_code} missing Location header.",
+                                    f"HTTP {response.status_code} error while fetching page.",
                                     url=current_url,
                                     status_code=response.status_code,
                                 )
-                            current_url = str(response.url.join(location))
-                            continue
 
-                        if response.status_code >= 400:
-                            raise FetchException(
-                                f"HTTP {response.status_code} error while fetching page.",
-                                url=current_url,
-                                status_code=response.status_code,
+                            raw_ct = response.headers.get("Content-Type", "text/html")
+                            content_type = raw_ct.split(";")[0].strip().lower()
+                            if content_type in ("application/msword", "application/vnd.ms-excel"):
+                                raise FetchException(
+                                    f"Unsupported legacy Office format '{content_type}'. Only PDF, DOCX, XLSX, HTML, and images are supported.",
+                                    url=current_url,
+                                    status_code=response.status_code,
+                                )
+
+                            max_bytes = settings.CRAWLER_MAX_FILE_SIZE_MB * 1024 * 1024
+                            content_length_hdr = response.headers.get("Content-Length")
+                            if content_length_hdr and content_length_hdr.isdigit() and int(content_length_hdr) > max_bytes:
+                                raise FetchException(
+                                    f"Response size exceeds maximum allowed limit ({settings.CRAWLER_MAX_FILE_SIZE_MB}MB).",
+                                    url=current_url,
+                                )
+
+                            chunks: list[bytes] = []
+                            total_bytes = 0
+                            async for chunk in response.aiter_bytes():
+                                if not chunk:
+                                    continue
+                                total_bytes += len(chunk)
+                                if total_bytes > max_bytes:
+                                    raise FetchException(
+                                        f"Response size exceeds maximum allowed limit ({settings.CRAWLER_MAX_FILE_SIZE_MB}MB).",
+                                        url=current_url,
+                                    )
+                                chunks.append(chunk)
+                            payload = b"".join(chunks)
+
+                            is_binary_doc = content_type.startswith(
+                                (
+                                    "application/pdf",
+                                    "application/vnd.openxmlformats-officedocument",
+                                    "application/octet-stream",
+                                    "image/",
+                                )
                             )
-
-                        return FetchResponse(
-                            status_code=response.status_code,
-                            html=response.text,
-                            final_url=str(response.url),
-                        )
+                            decoded_html = (
+                                ""
+                                if is_binary_doc
+                                else payload.decode(response.charset_encoding or "utf-8", errors="replace")
+                            )
+                            return FetchResponse(
+                                status_code=response.status_code,
+                                html=decoded_html,
+                                final_url=str(response.url),
+                                content_type=content_type,
+                                raw_bytes=payload if is_binary_doc else b"",
+                            )
 
                     raise FetchException(
                         f"Too many redirects (exceeded limit of {max_redirects}) for '{url}'.",

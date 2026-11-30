@@ -1,10 +1,11 @@
 import asyncio
 from collections.abc import Awaitable, Callable
+import hashlib
 import logging
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -119,11 +120,25 @@ class CrawlerCoreEngine:
         start_time = time.perf_counter()
         errors: list[str] = []
 
-        # 1. Fetch raw HTML
+        # 1. Fetch URL (HTML or direct binary document such as PDF/DOCX/XLSX)
         fetch_res = await self.fetcher.fetch_html(url)
-        raw_html = fetch_res.html
         final_url = fetch_res.final_url
         domain = urlsplit(final_url).netloc.lower()
+        content_type = getattr(fetch_res, "content_type", "text/html") or "text/html"
+        raw_bytes = getattr(fetch_res, "raw_bytes", b"") or b""
+
+        if raw_bytes:
+            return await self._save_direct_binary_crawl(
+                url=url,
+                final_url=final_url,
+                domain=domain,
+                status_code=fetch_res.status_code,
+                content_type=content_type,
+                raw_bytes=raw_bytes,
+                start_time=start_time,
+            )
+
+        raw_html = fetch_res.html
 
         # 2. Extract metadata (title, publish date)
         extracted_meta = HtmlExtractor.extract_metadata(raw_html, final_url)
@@ -248,6 +263,108 @@ class CrawlerCoreEngine:
             image_count=successful_images,
             duration_seconds=duration,
             errors=errors,
+        )
+
+    async def _save_direct_binary_crawl(
+        self,
+        url: str,
+        final_url: str,
+        domain: str,
+        status_code: int,
+        content_type: str,
+        raw_bytes: bytes,
+        start_time: float,
+    ) -> CrawlResult:
+        """Persist a crawled URL that returned a direct PDF/DOCX/XLSX or image file instead of HTML."""
+        ext_map = {
+            "application/pdf": ".pdf",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+            "image/png": ".png",
+            "image/jpeg": ".jpg",
+            "image/webp": ".webp",
+            "image/gif": ".gif",
+        }
+        url_name = unquote(Path(urlsplit(final_url).path).name or Path(urlsplit(url).path).name or "")
+        url_ext = Path(url_name).suffix.lower()
+        is_image = content_type.startswith("image/") or url_ext in (".png", ".jpg", ".jpeg", ".webp", ".gif")
+        default_ext = ext_map.get(content_type, url_ext or (".png" if is_image else ".pdf"))
+        media_type = "image" if is_image else "pdf"
+        folder = "images" if is_image else "pdfs"
+
+        safe_name = FileDownloader.sanitize_filename(
+            url_name or f"{'image' if is_image else 'document'}{default_ext}",
+            default_stem="image" if is_image else "document",
+            default_ext=default_ext,
+        )
+        if not FileDownloader.validate_signature(raw_bytes[:32], media_type, file_name=safe_name):
+            raise ValueError(f"Unsupported or invalid binary payload from '{final_url}' ({content_type}).")
+
+        page_dir = self.storage.prepare_page_dir(url)
+        target_dir = page_dir / folder
+        target_dir.mkdir(parents=True, exist_ok=True)
+        dest_file = target_dir / safe_name
+        dest_file.write_bytes(raw_bytes)
+
+        file_hash = f"sha256:{hashlib.sha256(raw_bytes).hexdigest()}"
+        crawled_at = datetime.now(timezone.utc).isoformat()
+        title = Path(safe_name).stem.replace("_", " ").strip() or safe_name
+
+        media_item = CrawledMediaItem(
+            url=final_url,
+            local_path=f"{folder}/{safe_name}",
+            file_name=safe_name,
+            file_size=len(raw_bytes),
+            file_hash=file_hash,
+            mime_type=content_type,
+            media_type=media_type,
+            status="success",
+        )
+        body_section = (
+            f"![{title}](./{folder}/{safe_name})\n"
+            if is_image
+            else f"## Tài liệu đính kèm\n\n- [{safe_name}](./{folder}/{safe_name})\n"
+        )
+        markdown_content = (
+            f"# {title}\n\n"
+            f"- **Nguồn:** {final_url}\n"
+            f"- **Ngày crawl:** {crawled_at}\n\n"
+            f"---\n\n"
+            f"{body_section}"
+        )
+        metadata = PageMetadata(
+            source=PageSourceMeta(url=url, canonical_url=final_url, domain=domain, type="file"),
+            content=PageContentMeta(
+                title=title,
+                published_at=None,
+                crawled_at=crawled_at,
+                markdown_file="content.md",
+                content_hash=Deduplicator.compute_content_hash(markdown_content),
+            ),
+            media=PageMediaMeta(
+                pdfs=[] if is_image else [media_item],
+                images=[media_item] if is_image else [],
+            ),
+            crawl=PageCrawlStatus(status="success", http_status=status_code),
+        )
+        self.storage.save_page(
+            url=url,
+            metadata=metadata,
+            raw_html="",
+            markdown_content=markdown_content,
+        )
+        return CrawlResult(
+            url=url,
+            status="success",
+            title=title,
+            page_hash=page_dir.name,
+            artifact_dir=page_dir,
+            markdown_path=page_dir / "content.md",
+            metadata_path=page_dir / "metadata.json",
+            pdf_count=0 if is_image else 1,
+            image_count=1 if is_image else 0,
+            duration_seconds=round(time.perf_counter() - start_time, 2),
+            errors=[],
         )
 
     async def crawl_batch(

@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING
 from uuid import UUID
-from sqlalchemy import BigInteger, ForeignKey, Integer, SmallInteger, String, Text, Uuid, text
+from sqlalchemy import BigInteger, Boolean, ForeignKey, Integer, SmallInteger, String, Text, Uuid, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from api.constants.enums import DocumentSourceType, DocumentStatus
@@ -52,6 +52,17 @@ class Document(Base, TimestampMixin, SoftDeleteMixin):
     total_pages: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     chunk_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # Governance & administrative metadata (manual override or auto-extracted)
+    is_deprecated: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=text("false"),
+        nullable=False,
+        index=True,
+    )
+    doc_number: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
+    issued_date: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
     # Relationships
     category: Mapped["Category | None"] = relationship(back_populates="documents")

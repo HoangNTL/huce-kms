@@ -81,6 +81,7 @@ class QdrantVectorStore:
                     "page_end": chunk.get("page_end", chunk.get("page_number", 1)),
                     "context": chunk.get("context", ""),
                     "metadata": chunk.get("metadata", {}),
+                    "is_deprecated": bool(chunk.get("is_deprecated", (chunk.get("metadata") or {}).get("is_deprecated", False))),
                     "content_hash": chunk.get("content_hash"),
                     "content": chunk["content"],
                 },
@@ -144,6 +145,93 @@ class QdrantVectorStore:
             document_id,
             list(payload.keys()),
         )
+
+    async def update_metadata_by_document_id(
+        self,
+        document_id: Any,
+        metadata_updates: dict[str, Any] | None = None,
+        delete_keys: list[str] | None = None,
+    ) -> None:
+        """Update or delete nested `metadata.<key>` fields in Qdrant without overwriting other payload keys."""
+        if not metadata_updates and not delete_keys:
+            return
+
+        await self.ensure_collection()
+        client = self.get_client()
+        doc_filter = Filter(
+            must=[
+                FieldCondition(
+                    key="document_id",
+                    match=MatchValue(value=str(document_id)),
+                )
+            ]
+        )
+
+        if metadata_updates:
+            sanitized = {
+                k: str(v) if hasattr(v, "hex") else v for k, v in metadata_updates.items()
+            }
+            await client.set_payload(
+                collection_name=self.collection_name,
+                payload=sanitized,
+                points=doc_filter,
+                key="metadata",
+            )
+
+        if delete_keys:
+            nested_keys = [f"metadata.{k}" for k in delete_keys]
+            await client.delete_payload(
+                collection_name=self.collection_name,
+                keys=nested_keys,
+                points=doc_filter,
+            )
+
+        logger.info(
+            "Synced Qdrant nested metadata for document_id=%s (set=%s, delete=%s)",
+            document_id,
+            list((metadata_updates or {}).keys()),
+            list(delete_keys or []),
+        )
+
+    async def get_vectors_by_document_id(self, document_id: Any) -> dict[str, list[float]]:
+        """Fetch existing {content_hash: vector} pairs for a document to avoid re-embedding unchanged chunks."""
+        await self.ensure_collection()
+        client = self.get_client()
+        doc_filter = Filter(
+            must=[
+                FieldCondition(
+                    key="document_id",
+                    match=MatchValue(value=str(document_id)),
+                )
+            ]
+        )
+
+        reusable: dict[str, list[float]] = {}
+        offset: Any = None
+        while True:
+            records, next_offset = await client.scroll(
+                collection_name=self.collection_name,
+                scroll_filter=doc_filter,
+                limit=500,
+                offset=offset,
+                with_payload=["content_hash"],
+                with_vectors=True,
+            )
+            for rec in records:
+                payload = rec.payload or {}
+                c_hash = payload.get("content_hash")
+                vec = rec.vector
+                if (
+                    isinstance(c_hash, str)
+                    and c_hash
+                    and isinstance(vec, list)
+                    and len(vec) == self.vector_dimension
+                ):
+                    reusable[c_hash] = vec
+            if next_offset is None or not records:
+                break
+            offset = next_offset
+        return reusable
 
     async def search(
         self,
