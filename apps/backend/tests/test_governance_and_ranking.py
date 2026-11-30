@@ -5,6 +5,7 @@ from api.schemas.rag import SearchResultItem
 from api.services.rag.ingestion import DocumentIngestionPipeline
 from api.services.rag.parser import DocumentParser
 from api.services.rag.patterns import extract_admin_metadata
+from api.services.rag.retriever import HybridRetriever
 from api.services.rag.service import RAGService
 
 
@@ -41,7 +42,7 @@ class TestGovernanceAndRanking(unittest.TestCase):
         )
 
         # General query: new regulation must outrank deprecated regulation
-        ranked_general = RAGService.fuse_hybrid_results(
+        ranked_general = HybridRetriever.fuse_hybrid_results(
             dense_items=[old_item, new_item],
             lexical_rows=[],
             query="Điều kiện cảnh báo học tập đối với sinh viên đại học là gì?",
@@ -49,7 +50,7 @@ class TestGovernanceAndRanking(unittest.TestCase):
         self.assertIn("QĐ 1053", ranked_general[0].title)
 
         # Explicit historical query: deprecated regulation keeps full rank
-        ranked_explicit = RAGService.fuse_hybrid_results(
+        ranked_explicit = HybridRetriever.fuse_hybrid_results(
             dense_items=[old_item, new_item],
             lexical_rows=[],
             query="Theo QĐ 33/2016 quy chế đào tạo 43 điều kiện cảnh báo học tập là gì?",
@@ -79,7 +80,7 @@ class TestGovernanceAndRanking(unittest.TestCase):
         )
 
         # Query 2026-2027: 2025-2026 (Bản cũ) must stay penalized despite shared '2026'
-        ranked_2627 = RAGService.fuse_hybrid_results(
+        ranked_2627 = HybridRetriever.fuse_hybrid_results(
             dense_items=[old_sched, new_sched],
             lexical_rows=[],
             query="Lịch bảo vệ đồ án năm học 2026-2027 là khi nào?",
@@ -88,7 +89,7 @@ class TestGovernanceAndRanking(unittest.TestCase):
         self.assertLess(ranked_2627[1].score, 0.70)
 
         # Query 2025-2026: explicitly asks for 2025-2026 -> NOT penalized
-        ranked_2526 = RAGService.fuse_hybrid_results(
+        ranked_2526 = HybridRetriever.fuse_hybrid_results(
             dense_items=[old_sched, new_sched],
             lexical_rows=[],
             query="Kế hoạch học tập năm học 2025-2026 bắt đầu khi nào?",
@@ -98,7 +99,7 @@ class TestGovernanceAndRanking(unittest.TestCase):
 
         # Query with single calendar year "2026" (no academic year) -> keeps existing behavior
         self.assertTrue(
-            RAGService._query_requests_deprecated("Kế hoạch năm 2026 như thế nào?", old_sched)
+            HybridRetriever._query_requests_deprecated("Kế hoạch năm 2026 như thế nào?", old_sched)
         )
 
     def test_body_outranks_preamble_at_equal_score(self):
@@ -112,7 +113,7 @@ class TestGovernanceAndRanking(unittest.TestCase):
             score=0.85,
             metadata={"chunk_type": "body"},
         )
-        ranked = RAGService.fuse_hybrid_results(
+        ranked = HybridRetriever.fuse_hybrid_results(
             dense_items=[preamble_item, body_item],
             lexical_rows=[],
             query="Mức thu học phí 2026-2027 là bao nhiêu?",
@@ -136,7 +137,7 @@ class TestGovernanceAndRanking(unittest.TestCase):
             metadata={"chunk_type": "toc"},
         )
 
-        ranked = RAGService.fuse_hybrid_results(
+        ranked = HybridRetriever.fuse_hybrid_results(
             dense_items=[toc_item, form_item, body_item],
             lexical_rows=[],
             query="Điều kiện bảo vệ luận án tiến sĩ là gì?",
@@ -145,7 +146,7 @@ class TestGovernanceAndRanking(unittest.TestCase):
         self.assertEqual(ranked[-1].metadata["chunk_type"], "toc")
 
         # When query asks for a template/form, appendix_form is not penalized
-        ranked_form = RAGService.fuse_hybrid_results(
+        ranked_form = HybridRetriever.fuse_hybrid_results(
             dense_items=[form_item, body_item],
             lexical_rows=[],
             query="Cho tôi mẫu kế hoạch học tập nghiên cứu sinh tiến sĩ",

@@ -400,7 +400,7 @@ class TestChunkerStrategies(unittest.TestCase):
         from uuid import UUID
         from api.schemas.rag import SearchResultItem
         from api.services.rag.patterns import detect_language
-        from api.services.rag.service import RAGService
+        from api.services.rag.retriever import HybridRetriever
 
         doc_id = UUID("00000000-0000-0000-0000-000000000001")
         items = [
@@ -410,7 +410,7 @@ class TestChunkerStrategies(unittest.TestCase):
         ]
         query_lang = detect_language("Chuẩn đầu ra ULO1 là gì?")
         self.assertEqual(query_lang, "vi")
-        results = RAGService._prioritize_by_language(items, query_lang, top_k=2)
+        results = HybridRetriever._prioritize_by_language(items, query_lang, top_k=2)
         self.assertEqual([r.id for r in results], ["2", "3"])
 
     def test_wrapped_headings_multipage_subheaders_doc_number_and_attached_form(self):

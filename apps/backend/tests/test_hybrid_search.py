@@ -8,7 +8,7 @@ from api.services.rag.patterns import (
     extract_scope_metadata,
     get_abbreviation_expansions,
 )
-from api.services.rag.service import RAGService
+from api.services.rag.retriever import HybridRetriever
 
 
 class TestHybridSearch(unittest.TestCase):
@@ -117,7 +117,7 @@ class TestHybridSearch(unittest.TestCase):
             },
         ]
 
-        fused = RAGService.fuse_hybrid_results(dense_items, lexical_rows)
+        fused = HybridRetriever.fuse_hybrid_results(dense_items, lexical_rows)
         ids = [item.id for item in fused]
 
         # Dual-confirmed chunk rises to #1 despite lower raw dense score (0.72 < 0.78)
@@ -166,7 +166,7 @@ class TestHybridSearch(unittest.TestCase):
             metadata={"cohorts": ["K68"], "academic_years": ["2025-2026"]},
             content="Mức thu học phí áp dụng cho K68 năm học 2025-2026.",
         )
-        ranked = RAGService.fuse_hybrid_results(
+        ranked = HybridRetriever.fuse_hybrid_results(
             [old_item, new_item],
             [],
             query="Học phí sinh viên K68 năm học 2025-2026 là bao nhiêu?",
@@ -219,7 +219,7 @@ class TestHybridSearch(unittest.TestCase):
                 "exact_match": True,
             },
         ]
-        rrf_ranked = RAGService.fuse_hybrid_results(
+        rrf_ranked = HybridRetriever.fuse_hybrid_results(
             [strong_hybrid_dense],
             lex_rows,
             query="Học phí K68 năm học 2025-2026",
