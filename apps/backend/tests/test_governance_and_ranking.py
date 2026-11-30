@@ -2,7 +2,7 @@ import unittest
 from uuid import uuid4
 
 from api.schemas.rag import SearchResultItem
-from api.services.document import DocumentService
+from api.services.rag.ingestion import DocumentIngestionPipeline
 from api.services.rag.parser import DocumentParser
 from api.services.rag.patterns import extract_admin_metadata
 from api.services.rag.service import RAGService
@@ -164,11 +164,11 @@ class TestGovernanceAndRanking(unittest.TestCase):
 
     def test_classify_chunk_type_and_extract_doc_number_from_title(self):
         self.assertEqual(
-            DocumentService._extract_doc_number_from_title("TB 400/TB-ĐHXDHN: ĐK học phần HK II 2026-2027"),
+            DocumentIngestionPipeline.extract_doc_number_from_title("TB 400/TB-ĐHXDHN: ĐK học phần HK II 2026-2027"),
             "400/TB-ĐHXDHN",
         )
         self.assertEqual(
-            DocumentService._classify_chunk_type(
+            DocumentIngestionPipeline.classify_chunk_type(
                 content="Phụ lục 1\nMẪU KẾ HOẠCH HỌC TẬP NGHIÊN CỨU",
                 context="Quy chế Tiến sĩ > Phụ lục 1: MẪU KẾ HOẠCH HỌC TẬP",
                 meta={"appendix_no": "1", "article_title": "MẪU KẾ HOẠCH HỌC TẬP"},
@@ -176,7 +176,7 @@ class TestGovernanceAndRanking(unittest.TestCase):
             "appendix_form",
         )
         self.assertEqual(
-            DocumentService._classify_chunk_type(
+            DocumentIngestionPipeline.classify_chunk_type(
                 content="Phụ lục 1\nQUY TRÌNH ĐĂNG KÝ HỌC TẬP CỦA SINH VIÊN",
                 context="QĐ 1053 > Phụ lục 1: QUY TRÌNH ĐĂNG KÝ HỌC TẬP",
                 meta={"appendix_no": "1", "article_title": "QUY TRÌNH ĐĂNG KÝ HỌC TẬP"},
