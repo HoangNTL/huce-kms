@@ -30,6 +30,7 @@ function ChatDetailView({ threadId }: { threadId: string }) {
     messages,
     isLoading,
     isLoadingHistory,
+    rateLimitSeconds,
     sendMessage,
     submitFeedback,
   } = useRAGStream(threadId)
@@ -201,7 +202,11 @@ function ChatDetailView({ threadId }: { threadId: string }) {
       {/* Input Composer pinned cleanly at bottom */}
       <div className="w-full shrink-0 px-4 pt-2 pb-4 sm:px-6">
         <div className="mx-auto w-full max-w-3xl">
-          <ChatComposer onSend={handleSend} disabled={isLoading || isLoadingHistory} />
+          <ChatComposer
+            onSend={handleSend}
+            disabled={isLoading || isLoadingHistory}
+            cooldownSeconds={rateLimitSeconds}
+          />
         </div>
       </div>
     </div>

@@ -30,6 +30,7 @@ export interface ChatMessage {
   citations?: Citation[]
   created_at: string
   feedback?: "like" | "dislike"
+  status?: "complete" | "stopped" | "error"
 }
 
 export interface Conversation {

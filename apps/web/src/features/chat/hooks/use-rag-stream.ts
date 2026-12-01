@@ -11,6 +11,22 @@ import { chatService } from "../services/chat-service"
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+export function parseRetryAfterSeconds(headerValue: string | null, fallback = 5): number {
+  if (!headerValue) return fallback
+  const trimmed = headerValue.trim()
+  if (!trimmed) return fallback
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    const parsed = Math.ceil(Number(trimmed))
+    return Number.isFinite(parsed) && parsed >= 1 ? parsed : fallback
+  }
+  const dateMs = Date.parse(trimmed)
+  if (!Number.isNaN(dateMs)) {
+    const diffSec = Math.ceil((dateMs - Date.now()) / 1000)
+    return diffSec >= 1 ? diffSec : 1
+  }
+  return fallback
+}
+
 function formatDisplayTime(isoOrTime?: string): string {
   if (!isoOrTime) {
     return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
@@ -39,9 +55,20 @@ export function useRAGStream(threadId: string) {
     isPersistedThread ? null : threadId
   )
   const [isLoading, setIsLoading] = React.useState(false)
+  const [rateLimitSeconds, setRateLimitSeconds] = React.useState(0)
   const isLoadingHistory = isPersistedThread && loadedThreadId !== threadId
   const abortControllerRef = React.useRef<AbortController | null>(null)
   const isMountedRef = React.useRef(true)
+  const lastStoppedAtRef = React.useRef<number>(0)
+
+  // Countdown timer for HTTP 429 Retry-After cooldown
+  React.useEffect(() => {
+    if (rateLimitSeconds <= 0) return
+    const timer = window.setInterval(() => {
+      setRateLimitSeconds((prev) => (prev <= 1 ? 0 : prev - 1))
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [rateLimitSeconds])
 
   // Abort any in-flight SSE stream on unmount so a previous thread cannot update state/store
   React.useEffect(() => {
@@ -108,7 +135,7 @@ export function useRAGStream(threadId: string) {
   const sendMessage = React.useCallback(
     async (query: string, categoryId?: string | number) => {
       const trimmed = query.trim().slice(0, 1000)
-      if (!trimmed || isLoading) return
+      if (!trimmed || isLoading || rateLimitSeconds > 0) return
 
       const tempUserId = `user-${Date.now()}`
       const tempAssistantId = `assistant-${Date.now()}`
@@ -185,6 +212,61 @@ export function useRAGStream(threadId: string) {
         }
 
         if (controller.signal.aborted || !isMountedRef.current) return
+
+        // Handle HTTP 429 before reading stream (never triggers token refresh)
+        if (response.status === 429) {
+          let errData: { code?: string; message?: string; details?: { max_concurrent?: number } } = {}
+          try {
+            errData = (await response.json()) as typeof errData
+          } catch {
+            // Non-JSON 429 body
+          }
+
+          const isConcurrentCap = errData.details?.max_concurrent != null
+
+          // After Stop, the server releases the SSE slot asynchronously; retry once briefly
+          if (isConcurrentCap && Date.now() - lastStoppedAtRef.current < 2000) {
+            await new Promise((resolve) => window.setTimeout(resolve, 350))
+            if (controller.signal.aborted || !isMountedRef.current) return
+            response = await fetch(streamEndpoint, {
+              method: "POST",
+              credentials: "include",
+              headers: buildHeaders(useAuthStore.getState().accessToken),
+              body: reqBody,
+              signal: controller.signal,
+            })
+            if (controller.signal.aborted || !isMountedRef.current) return
+            if (response.status === 429) {
+              try {
+                errData = (await response.json()) as typeof errData
+              } catch {
+                errData = {}
+              }
+            }
+          }
+
+          if (response.status === 429) {
+            const waitSeconds = parseRetryAfterSeconds(response.headers.get("retry-after"), 5)
+            const stillConcurrent = errData.details?.max_concurrent != null
+            const friendlyMsg = stillConcurrent
+              ? `Bạn đang có quá nhiều phiên trả lời đồng thời, vui lòng thử lại sau ${waitSeconds} giây.`
+              : `Bạn hỏi quá nhanh, vui lòng thử lại sau ${waitSeconds} giây.`
+
+            setRateLimitSeconds(waitSeconds)
+            toast.error(stillConcurrent ? "Quá nhiều phiên đồng thời" : "Vượt giới hạn tốc độ", {
+              id: "rag-rate-limit-429",
+              description: friendlyMsg,
+            })
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === tempAssistantId
+                  ? { ...m, content: friendlyMsg, status: "error" }
+                  : m
+              )
+            )
+            return
+          }
+        }
 
         if (!response.ok) {
           const errData = await response.json().catch(() => ({}))
@@ -305,6 +387,7 @@ export function useRAGStream(threadId: string) {
               ? {
                   ...m,
                   content: `Rất tiếc, đã xảy ra lỗi trong quá trình xử lý câu hỏi: ${errorMessage}. Vui lòng thử lại sau.`,
+                  status: "error" as const,
                 }
               : m
           )
@@ -320,7 +403,7 @@ export function useRAGStream(threadId: string) {
         }
       }
     },
-    [messages, isLoading, isPersistedThread, threadId, saveLegacyLocal]
+    [messages, isLoading, rateLimitSeconds, isPersistedThread, threadId, saveLegacyLocal]
   )
 
   const submitFeedback = React.useCallback(
@@ -342,6 +425,7 @@ export function useRAGStream(threadId: string) {
     messages,
     isLoading,
     isLoadingHistory,
+    rateLimitSeconds,
     sendMessage,
     submitFeedback,
   }
