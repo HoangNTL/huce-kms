@@ -11,6 +11,8 @@ import {
 
 export type { ConversationSummary }
 
+const activeStreamAborters = new Map<string, () => void>()
+
 interface ChatStoreState {
   conversations: ConversationSummary[]
   isLoading: boolean
@@ -20,6 +22,8 @@ interface ChatStoreState {
   upsertConversation: (item: ConversationSummary) => void
   removeConversation: (id: string) => { removed: ConversationSummary | null; index: number }
   restoreConversation: (item: ConversationSummary, index: number) => void
+  registerStreamAbort: (id: string, abortFn: () => void) => () => void
+  abortStream: (id: string) => void
   fetchConversations: (force?: boolean) => Promise<void>
   deleteConversation: (id: string) => Promise<void>
   reset: () => void
@@ -59,6 +63,23 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     }))
   },
 
+  registerStreamAbort: (id, abortFn) => {
+    activeStreamAborters.set(id, abortFn)
+    return () => {
+      if (activeStreamAborters.get(id) === abortFn) {
+        activeStreamAborters.delete(id)
+      }
+    }
+  },
+
+  abortStream: (id) => {
+    const abortFn = activeStreamAborters.get(id)
+    if (abortFn) {
+      activeStreamAborters.delete(id)
+      abortFn()
+    }
+  },
+
   fetchConversations: async (force = false) => {
     const { isLoading, hasLoaded } = get()
     if (isLoading || (hasLoaded && !force)) return
@@ -83,6 +104,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   },
 
   deleteConversation: async (id) => {
+    get().abortStream(id)
     const { removed, index } = get().removeConversation(id)
     try {
       await chatService.deleteConversation(id)
@@ -95,6 +117,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   },
 
   reset: () => {
+    activeStreamAborters.forEach((abortFn) => abortFn())
+    activeStreamAborters.clear()
     set({
       conversations: [],
       isLoading: false,

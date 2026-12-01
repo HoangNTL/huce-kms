@@ -171,3 +171,59 @@ async def test_rag_stream_mid_stream_disconnect_persists_nothing_and_complete_pe
             )
             await s.commit()
         await engine.dispose()
+
+
+async def test_append_turn_deleted_conversation_fk_raises_clean_404_without_leaking_sql():
+    from sqlalchemy.exc import IntegrityError
+
+    from api.core.exceptions import EntityNotFoundException
+    from api.services.chat import ChatService
+
+    conv_id = uuid4()
+    user_id = uuid4()
+
+    # Case A: conversation already gone before lookup
+    conv_repo_missing = AsyncMock()
+    conv_repo_missing.get_by_id_for_user.return_value = None
+    svc_missing = ChatService(conversation_repo=conv_repo_missing, message_repo=AsyncMock())
+    with pytest.raises(EntityNotFoundException) as exc_missing:
+        await svc_missing.append_turn(
+            conversation_id=conv_id,
+            user_id=user_id,
+            user_content="Hỏi",
+            assistant_content="Đáp",
+        )
+    assert exc_missing.value.status_code == 404
+
+    # Case B: conversation deleted concurrently -> FK IntegrityError mapped to clean 404
+    conv_repo_race = AsyncMock()
+    conv_repo_race.get_by_id_for_user.return_value = ChatConversation(
+        id=conv_id, user_id=user_id, title="Đoạn chat mới"
+    )
+    msg_repo_race = AsyncMock()
+    msg_repo_race.create.side_effect = IntegrityError(
+        "INSERT INTO chat_messages ...",
+        {},
+        Exception("violates foreign key constraint chat_messages_conversation_id_fkey"),
+    )
+    svc_race = ChatService(conversation_repo=conv_repo_race, message_repo=msg_repo_race)
+    with pytest.raises(EntityNotFoundException) as exc_race:
+        await svc_race.append_turn(
+            conversation_id=conv_id,
+            user_id=user_id,
+            user_content="Hỏi",
+            assistant_content="Đáp",
+        )
+    assert exc_race.value.status_code == 404
+    assert "foreign key" not in exc_race.value.message.lower()
+
+    # Case C: RAGService._persist_chat_turn on non-existent conversation returns None cleanly
+    saved = await RAGService._persist_chat_turn(
+        conversation_id=uuid4(),
+        user_id=user_id,
+        user_content="Hỏi",
+        assistant_content="Đáp",
+        sources=[],
+    )
+    assert saved is None
+    await engine.dispose()

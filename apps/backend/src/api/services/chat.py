@@ -1,12 +1,17 @@
 from datetime import datetime, timedelta, timezone
+import logging
 import re
 from typing import Any
 from uuid import UUID
+
+from sqlalchemy.exc import IntegrityError
 
 from api.core.exceptions import BadRequestException, EntityNotFoundException
 from api.models.chat import ChatConversation, ChatMessage
 from api.repositories.chat import ChatConversationRepository, ChatMessageRepository
 from api.schemas.rag import ChatHistoryMessage
+
+logger = logging.getLogger("huce_kms.services.chat")
 
 DEFAULT_CONVERSATION_TITLE = "Đoạn chat mới"
 
@@ -157,27 +162,38 @@ class ChatService:
         user_ts = datetime.now(timezone.utc)
         assistant_ts = user_ts + timedelta(microseconds=1)
 
-        user_msg = await self.message_repo.create(
-            ChatMessage(
-                conversation_id=conv.id,
-                role="user",
-                content=user_content,
-                created_at=user_ts,
-                updated_at=user_ts,
+        try:
+            user_msg = await self.message_repo.create(
+                ChatMessage(
+                    conversation_id=conv.id,
+                    role="user",
+                    content=user_content,
+                    created_at=user_ts,
+                    updated_at=user_ts,
+                )
             )
-        )
-        assistant_msg = await self.message_repo.create(
-            ChatMessage(
-                conversation_id=conv.id,
-                role="assistant",
-                content=assistant_content,
-                citations=citations or [],
-                created_at=assistant_ts,
-                updated_at=assistant_ts,
+            assistant_msg = await self.message_repo.create(
+                ChatMessage(
+                    conversation_id=conv.id,
+                    role="assistant",
+                    content=assistant_content,
+                    citations=citations or [],
+                    created_at=assistant_ts,
+                    updated_at=assistant_ts,
+                )
             )
-        )
 
-        if conv.title == DEFAULT_CONVERSATION_TITLE:
-            conv.title = self.build_title_from_query(user_content)
-        await self.conversation_repo.touch(conv)
+            if conv.title == DEFAULT_CONVERSATION_TITLE:
+                conv.title = self.build_title_from_query(user_content)
+            await self.conversation_repo.touch(conv)
+        except IntegrityError as exc:
+            logger.warning(
+                "Conversation %s was deleted concurrently while persisting chat turn",
+                conversation_id,
+                exc_info=True,
+            )
+            raise EntityNotFoundException(
+                entity_name="ChatConversation",
+                entity_id=conversation_id,
+            ) from exc
         return conv, user_msg, assistant_msg

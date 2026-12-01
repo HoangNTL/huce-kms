@@ -74,6 +74,16 @@ export function useRAGStream(threadId: string) {
     return () => window.clearInterval(timer)
   }, [rateLimitSeconds])
 
+  // Register active stream abort callback so deleting this conversation aborts streaming first
+  React.useEffect(() => {
+    return useChatStore.getState().registerStreamAbort(threadId, () => {
+      abortControllerRef.current?.abort()
+      abortControllerRef.current = null
+      activeAssistantIdRef.current = null
+      setIsLoading(false)
+    })
+  }, [threadId])
+
   // Abort any in-flight SSE stream on unmount so a previous thread cannot update state/store
   React.useEffect(() => {
     isMountedRef.current = true
