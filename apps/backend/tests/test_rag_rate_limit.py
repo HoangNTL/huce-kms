@@ -346,3 +346,72 @@ async def test_concurrency_guard_lease_ttl_expires_leaked_slot():
     clock.advance(61.0)
     assert guard.active_count("k1") == 0
     assert await guard.acquire("k1", max_concurrent=1, ttl_seconds=60.0) is True
+
+
+async def test_stream_cancellation_propagates_to_provider_without_fallback():
+    from api.services.ai.interfaces.generation import BaseGenerationProvider
+    from api.services.ai.managers.generation_manager import GenerationManager
+    from api.services.ai.schemas.ai import (
+        GenerationRequest,
+        GenerationResult,
+        StreamToken,
+    )
+
+    class FakeCancellableProvider(BaseGenerationProvider):
+        provider_name = "fake_primary"
+
+        def __init__(self) -> None:
+            self.started = asyncio.Event()
+            self.was_cancelled = False
+
+        def is_available(self) -> bool:
+            return True
+
+        async def generate(self, request: GenerationRequest) -> GenerationResult:
+            raise NotImplementedError
+
+        async def generate_stream(self, request: GenerationRequest) -> AsyncGenerator[StreamToken, None]:
+            self.started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                self.was_cancelled = True
+                raise
+            yield StreamToken(content="unreachable", provider=self.provider_name, model="fake")
+
+    class FakeFallbackProvider(BaseGenerationProvider):
+        provider_name = "fake_fallback"
+
+        def __init__(self) -> None:
+            self.was_called = False
+
+        def is_available(self) -> bool:
+            return True
+
+        async def generate(self, request: GenerationRequest) -> GenerationResult:
+            raise NotImplementedError
+
+        async def generate_stream(self, request: GenerationRequest) -> AsyncGenerator[StreamToken, None]:
+            self.was_called = True
+            yield StreamToken(content="fallback", provider=self.provider_name, model="fake")
+
+    primary = FakeCancellableProvider()
+    fallback = FakeFallbackProvider()
+    manager = GenerationManager(
+        providers=[primary, fallback],
+        provider_order=["fake_primary", "fake_fallback"],
+    )
+
+    async def consume() -> None:
+        async for _ in manager.generate_stream(GenerationRequest(prompt="test")):
+            pass
+
+    task = asyncio.create_task(consume())
+    await asyncio.wait_for(primary.started.wait(), timeout=2.0)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert primary.was_cancelled is True
+    assert fallback.was_called is False
