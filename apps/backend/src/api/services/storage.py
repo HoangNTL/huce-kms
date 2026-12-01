@@ -42,23 +42,32 @@ class StorageService:
         self.local_upload_dir = settings.UPLOAD_DIR
 
         self._minio_client: Minio | None = None
+        self._health_minio_client: Minio | None = None
         self._bucket_verified = False
 
         if self.backend == "minio":
             try:
-                http_client = urllib3.PoolManager(
+                # Data-path client uses default urllib3 timeouts suitable for large PDF uploads/downloads
+                self._minio_client = Minio(
+                    endpoint=self.endpoint,
+                    access_key=self.access_key,
+                    secret_key=self.secret_key,
+                    secure=self.secure,
+                )
+                # Dedicated health-probe client with short connect/read timeouts so hung MinIO frees worker threads
+                health_http_client = urllib3.PoolManager(
                     timeout=urllib3.Timeout(
                         connect=settings.MINIO_CONNECT_TIMEOUT_SECONDS,
                         read=settings.MINIO_READ_TIMEOUT_SECONDS,
                     ),
                     retries=urllib3.Retry(total=1, backoff_factor=0.1),
                 )
-                self._minio_client = Minio(
+                self._health_minio_client = Minio(
                     endpoint=self.endpoint,
                     access_key=self.access_key,
                     secret_key=self.secret_key,
                     secure=self.secure,
-                    http_client=http_client,
+                    http_client=health_http_client,
                 )
             except Exception as e:
                 logger.error("Failed to initialize MinIO client: %s. Falling back to local storage.", e)
@@ -69,6 +78,12 @@ class StorageService:
         if not self._minio_client:
             raise RuntimeError("MinIO client is not initialized.")
         return self._minio_client
+
+    @property
+    def health_client(self) -> Minio:
+        if self._health_minio_client is not None:
+            return self._health_minio_client
+        return self.client
 
     async def ensure_bucket_exists(self) -> bool:
         """Verify that the target MinIO bucket exists, creating it if needed."""

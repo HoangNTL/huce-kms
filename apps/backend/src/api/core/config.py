@@ -160,6 +160,7 @@ class Settings(BaseSettings):
 
     # Dashboard Stats Cache & Health Probe Timeouts (per-process caches)
     DASHBOARD_STATS_CACHE_TTL_SECONDS: float = 15.0
+    DASHBOARD_STATS_ERROR_CACHE_TTL_SECONDS: float = 3.0
     DASHBOARD_HEALTH_CACHE_TTL_SECONDS: float = 5.0
     DASHBOARD_HEALTH_TIMEOUT_SECONDS: float = 2.5
 

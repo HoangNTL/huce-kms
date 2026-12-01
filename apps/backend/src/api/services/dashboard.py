@@ -74,6 +74,8 @@ class DashboardStatsCache:
         self,
         ttl_seconds: float,
         compute: Callable[[], asyncio.Future[_CachedStatsSnapshot] | object],
+        *,
+        error_ttl_seconds: float = 0.0,
     ) -> _CachedStatsSnapshot:
         now = self._clock()
         if self._snapshot is not None and now < self._expires_at:
@@ -84,9 +86,10 @@ class DashboardStatsCache:
             if self._snapshot is not None and now < self._expires_at:
                 return self._snapshot
             snapshot = await compute()  # type: ignore[misc]
-            if not snapshot.errors and ttl_seconds > 0:
+            effective_ttl = error_ttl_seconds if snapshot.errors else ttl_seconds
+            if effective_ttl > 0:
                 self._snapshot = snapshot
-                self._expires_at = self._clock() + ttl_seconds
+                self._expires_at = self._clock() + effective_ttl
             return snapshot
 
     def clear(self) -> None:
@@ -209,6 +212,7 @@ class DashboardService:
         health_cache: DashboardHealthCache | None = None,
         health_timeout_seconds: float | None = None,
         stats_cache_ttl_seconds: float | None = None,
+        stats_error_cache_ttl_seconds: float | None = None,
         health_cache_ttl_seconds: float | None = None,
         now_provider: Callable[[], datetime] | None = None,
     ) -> None:
@@ -228,6 +232,11 @@ class DashboardService:
             stats_cache_ttl_seconds
             if stats_cache_ttl_seconds is not None
             else float(settings.DASHBOARD_STATS_CACHE_TTL_SECONDS)
+        )
+        self.stats_error_cache_ttl = (
+            stats_error_cache_ttl_seconds
+            if stats_error_cache_ttl_seconds is not None
+            else float(settings.DASHBOARD_STATS_ERROR_CACHE_TTL_SECONDS)
         )
         self.health_cache_ttl = (
             health_cache_ttl_seconds
@@ -452,7 +461,7 @@ class DashboardService:
         try:
             bucket_ok = await asyncio.wait_for(
                 asyncio.to_thread(
-                    self.storage_service.client.bucket_exists,
+                    self.storage_service.health_client.bucket_exists,
                     self.storage_service.bucket_name,
                 ),
                 timeout=self.health_timeout,
@@ -574,6 +583,7 @@ class DashboardService:
         snapshot = await self.stats_cache.get_or_compute(
             self.stats_cache_ttl,
             self._compute_stats_snapshot,
+            error_ttl_seconds=self.stats_error_cache_ttl,
         )
         services = await self.health_cache.get_or_probe(
             self.health_cache_ttl,

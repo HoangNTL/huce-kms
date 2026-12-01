@@ -116,6 +116,7 @@ def _make_mock_storage(*, bucket_exists: bool = True, error: Exception | None = 
     minio_client.bucket_exists.side_effect = _bucket_exists
     storage._minio_client = minio_client
     storage.client = minio_client
+    storage.health_client = minio_client
     return storage
 
 
@@ -411,6 +412,7 @@ async def test_dashboard_partial_failure_returns_other_groups_and_skips_cache(tm
         stats_cache=stats_cache,
         health_cache=DashboardHealthCache(clock=clock),
         stats_cache_ttl_seconds=15.0,
+        stats_error_cache_ttl_seconds=3.0,
     )
 
     stats = await svc.get_dashboard_stats()
@@ -424,6 +426,12 @@ async def test_dashboard_partial_failure_returns_other_groups_and_skips_cache(tm
     assert stats.crawler.recent_sessions_7d == 3
     assert "secret_chat_sql_error" not in stats.model_dump_json()
 
-    # Partially failed result must NOT be cached -> next call immediately retries
+    # Negative cache (3s): within 3s, failed snapshot is served without re-running queries
+    clock.advance(1.5)
+    await svc.get_dashboard_stats()
+    assert repo.get_chat_and_feedback_aggregates.await_count == 1
+
+    # After 3s negative TTL expires -> retries cleanly
+    clock.advance(2.0)
     await svc.get_dashboard_stats()
     assert repo.get_chat_and_feedback_aggregates.await_count == 2
