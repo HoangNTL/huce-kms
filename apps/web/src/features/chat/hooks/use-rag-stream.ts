@@ -151,9 +151,18 @@ export function useRAGStream(threadId: string) {
   )
 
   const sendMessage = React.useCallback(
-    async (query: string, categoryId?: string | number) => {
+    async (
+      query: string,
+      categoryId?: string | number,
+      options?: { replaceLastPair?: boolean }
+    ) => {
       const trimmed = query.trim().slice(0, 1000)
       if (!trimmed || isLoading || rateLimitSeconds > 0) return
+
+      const baseMessages =
+        options?.replaceLastPair && messages.length >= 2
+          ? messages.slice(0, -2)
+          : messages
 
       const tempUserId = `user-${Date.now()}`
       const tempAssistantId = `assistant-${Date.now()}`
@@ -174,7 +183,7 @@ export function useRAGStream(threadId: string) {
         created_at: nowLabel,
       }
 
-      const recentHistory = messages
+      const recentHistory = baseMessages
         .filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim().length > 0)
         .slice(-6)
         .map((m) => ({
@@ -182,7 +191,7 @@ export function useRAGStream(threadId: string) {
           content: m.content.slice(0, 1500),
         }))
 
-      setMessages((prev) => [...prev, userMsg, assistantMsg])
+      setMessages([...baseMessages, userMsg, assistantMsg])
       activeAssistantIdRef.current = tempAssistantId
       setIsLoading(true)
 
@@ -380,6 +389,7 @@ export function useRAGStream(threadId: string) {
                   streamedContent ||
                   "Hệ thống không tìm thấy tài liệu phù hợp để trả lời câu hỏi của bạn.",
                 citations,
+                status: "complete" as const,
               }
             }
             return m
@@ -453,6 +463,23 @@ export function useRAGStream(threadId: string) {
     setIsLoading(false)
   }, [])
 
+  const retryLastTurn = React.useCallback(
+    (categoryId?: string | number) => {
+      if (isLoading || rateLimitSeconds > 0 || messages.length < 2) return
+      const last = messages[messages.length - 1]
+      const prevUser = messages[messages.length - 2]
+      if (
+        last.role !== "assistant" ||
+        (last.status !== "error" && last.status !== "stopped") ||
+        prevUser.role !== "user"
+      ) {
+        return
+      }
+      void sendMessage(prevUser.content, categoryId, { replaceLastPair: true })
+    },
+    [isLoading, rateLimitSeconds, messages, sendMessage]
+  )
+
   const submitFeedback = React.useCallback(
     async (messageId: string, feedback: "like" | "dislike" | null) => {
       setMessages((prev) =>
@@ -476,6 +503,7 @@ export function useRAGStream(threadId: string) {
     rateLimitSeconds,
     sendMessage,
     stopStreaming,
+    retryLastTurn,
     reloadHistory,
     submitFeedback,
   }

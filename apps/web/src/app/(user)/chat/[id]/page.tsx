@@ -37,6 +37,7 @@ function ChatDetailView({ threadId }: { threadId: string }) {
     rateLimitSeconds,
     sendMessage,
     stopStreaming,
+    retryLastTurn,
     reloadHistory,
     submitFeedback,
   } = useRAGStream(threadId)
@@ -157,7 +158,14 @@ function ChatDetailView({ threadId }: { threadId: string }) {
               <p className="text-xs text-muted">Nhập câu hỏi bên dưới để tra cứu thông tin nhanh chóng.</p>
             </div>
           ) : (
-            messages.map((msg) => (
+            messages.map((msg, msgIndex) => {
+              const isLastRetryable =
+                msgIndex === messages.length - 1 &&
+                msg.role === "assistant" &&
+                (msg.status === "error" || msg.status === "stopped") &&
+                !isLoading
+
+              return (
               <div
                 key={msg.id}
                 className={cn(
@@ -217,7 +225,7 @@ function ChatDetailView({ threadId }: { threadId: string }) {
                     />
                   )}
 
-                  {/* Assistant actions: Copy, Feedback */}
+                  {/* Assistant actions: Copy, Retry (failed/stopped only), Feedback */}
                   {msg.role === "assistant" && msg.content && (
                     <div className="flex items-center justify-between border-t border-border/30 pt-2">
                       <div className="flex items-center gap-2">
@@ -226,6 +234,19 @@ function ChatDetailView({ threadId }: { threadId: string }) {
                           <span className="rounded-full bg-amber-100 px-2 py-0.5 text-3xs font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
                             Đã dừng
                           </span>
+                        )}
+                        {isLastRetryable && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={rateLimitSeconds > 0}
+                            onClick={() => retryLastTurn()}
+                            className="h-6 gap-1 px-2 text-3xs font-medium"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            <span>Thử lại</span>
+                          </Button>
                         )}
                       </div>
                       <FeedbackButtons
@@ -238,7 +259,8 @@ function ChatDetailView({ threadId }: { threadId: string }) {
                   )}
                 </div>
               </div>
-            ))
+              )
+            })
           )}
         </div>
       </div>
