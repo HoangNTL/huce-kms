@@ -76,6 +76,23 @@ def test_get_client_ip_respects_trusted_proxies_only():
     assert get_client_ip(req_trusted, trusted_proxies=["127.0.0.1", "10.0.0.0/8"]) == "198.51.100.99"
 
 
+def test_settings_trusted_proxies_from_real_env(monkeypatch: pytest.MonkeyPatch):
+    # 1. CSV format matching .env.example
+    monkeypatch.setenv("TRUSTED_PROXIES", "127.0.0.1,::1,172.18.0.0/16")
+    s_csv = Settings(_env_file=None)
+    assert s_csv.TRUSTED_PROXIES == ["127.0.0.1", "::1", "172.18.0.0/16"]
+
+    # 2. Empty string -> no trusted proxies
+    monkeypatch.setenv("TRUSTED_PROXIES", "")
+    s_empty = Settings(_env_file=None)
+    assert s_empty.TRUSTED_PROXIES == []
+
+    # 3. Unset -> defaults
+    monkeypatch.delenv("TRUSTED_PROXIES", raising=False)
+    s_default = Settings(_env_file=None)
+    assert s_default.TRUSTED_PROXIES == ["127.0.0.1", "::1"]
+
+
 def test_trusted_proxies_cidr_ipv4_ipv6_and_malformed_warning(caplog: pytest.LogCaptureFixture):
     with caplog.at_level(logging.WARNING):
         parsed = Settings.parse_trusted_proxies("10.0.0.0/8, fd00::/8, bad-cidr-entry, 999.0.0.1/24")
