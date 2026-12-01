@@ -1,8 +1,10 @@
 "use client"
 
 import * as React from "react"
-import { Sparkles } from "lucide-react"
+import Link from "next/link"
+import { AlertCircle, Plus, RefreshCw, Sparkles } from "lucide-react"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
+import { Button } from "@/components/ui/button"
 import { LoadingSpinner } from "@/components/shared/loading-spinner"
 import {
   ChatComposer,
@@ -13,6 +15,7 @@ import {
   useRAGStream,
   type Citation,
 } from "@/features/chat"
+import { ROUTES } from "@/constants/routes"
 import { cn } from "@/lib/utils"
 
 interface ChatDetailPageProps {
@@ -30,9 +33,11 @@ function ChatDetailView({ threadId }: { threadId: string }) {
     messages,
     isLoading,
     isLoadingHistory,
+    historyError,
     rateLimitSeconds,
     sendMessage,
     stopStreaming,
+    reloadHistory,
     submitFeedback,
   } = useRAGStream(threadId)
   const scrollContainerRef = React.useRef<HTMLDivElement>(null)
@@ -105,6 +110,46 @@ function ChatDetailView({ threadId }: { threadId: string }) {
           {isLoadingHistory ? (
             <div className="flex h-64 items-center justify-center">
               <LoadingSpinner size="sm" label="Đang tải lịch sử hội thoại..." />
+            </div>
+          ) : historyError === "not_found" ? (
+            <div
+              role="alert"
+              className="flex h-64 flex-col items-center justify-center gap-3 text-center"
+            >
+              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
+                <AlertCircle className="h-5 w-5" />
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-heading">Không tìm thấy hội thoại</p>
+                <p className="text-xs text-muted">
+                  Đoạn hội thoại này có thể đã bị xóa hoặc bạn không có quyền truy cập.
+                </p>
+              </div>
+              <Link href={ROUTES.USER.CHAT}>
+                <Button size="sm" className="gap-1.5 bg-brand-primary text-white hover:bg-brand-primary-hover">
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Tạo đoạn chat mới</span>
+                </Button>
+              </Link>
+            </div>
+          ) : historyError === "network" ? (
+            <div
+              role="alert"
+              className="flex h-64 flex-col items-center justify-center gap-3 text-center"
+            >
+              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+                <AlertCircle className="h-5 w-5" />
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-heading">Không thể tải lịch sử hội thoại</p>
+                <p className="text-xs text-muted">
+                  Vui lòng kiểm tra kết nối mạng và thử lại.
+                </p>
+              </div>
+              <Button size="sm" variant="outline" onClick={reloadHistory} className="gap-1.5">
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Thử lại</span>
+              </Button>
             </div>
           ) : messages.length === 0 ? (
             <div className="flex h-64 flex-col items-center justify-center gap-2 text-center text-xs text-muted">
@@ -214,7 +259,7 @@ function ChatDetailView({ threadId }: { threadId: string }) {
             onSend={handleSend}
             onStop={stopStreaming}
             isStreaming={isLoading}
-            disabled={isLoading || isLoadingHistory}
+            disabled={isLoading || isLoadingHistory || historyError === "not_found"}
             cooldownSeconds={rateLimitSeconds}
           />
         </div>

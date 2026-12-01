@@ -6,7 +6,7 @@ import { useAuthStore } from "@/stores/use-auth-store"
 import { useChatStore } from "@/stores/use-chat-store"
 import { toast } from "@/components/ui/sonner"
 import { API_BASE_URL } from "@/config/env"
-import { silentRefreshToken } from "@/lib/api-client"
+import { ApiError, silentRefreshToken } from "@/lib/api-client"
 import { chatService } from "../services/chat-service"
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -54,6 +54,8 @@ export function useRAGStream(threadId: string) {
   const [loadedThreadId, setLoadedThreadId] = React.useState<string | null>(
     isPersistedThread ? null : threadId
   )
+  const [historyError, setHistoryError] = React.useState<"not_found" | "network" | null>(null)
+  const [reloadNonce, setReloadNonce] = React.useState(0)
   const [isLoading, setIsLoading] = React.useState(false)
   const [rateLimitSeconds, setRateLimitSeconds] = React.useState(0)
   const isLoadingHistory = isPersistedThread && loadedThreadId !== threadId
@@ -90,6 +92,7 @@ export function useRAGStream(threadId: string) {
       .getConversation(threadId)
       .then((conv) => {
         if (cancelled) return
+        setHistoryError(null)
         useChatStore.getState().upsertConversation({
           id: conv.id,
           title: conv.title,
@@ -103,11 +106,18 @@ export function useRAGStream(threadId: string) {
           citations: m.citations || [],
           feedback: m.feedback || undefined,
           created_at: formatDisplayTime(m.created_at),
+          status: "complete",
         }))
         setMessages(loaded)
       })
-      .catch(() => {
-        if (!cancelled) setMessages([])
+      .catch((err: unknown) => {
+        if (cancelled) return
+        setMessages([])
+        if (err instanceof ApiError && err.status === 404) {
+          setHistoryError("not_found")
+        } else {
+          setHistoryError("network")
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadedThreadId(threadId)
@@ -116,7 +126,14 @@ export function useRAGStream(threadId: string) {
     return () => {
       cancelled = true
     }
-  }, [threadId, isPersistedThread])
+  }, [threadId, isPersistedThread, reloadNonce])
+
+  const reloadHistory = React.useCallback(() => {
+    if (!isPersistedThread) return
+    setHistoryError(null)
+    setLoadedThreadId(null)
+    setReloadNonce((n) => n + 1)
+  }, [isPersistedThread])
 
   const saveLegacyLocal = React.useCallback(
     (newMessages: ChatMessage[]) => {
@@ -455,9 +472,11 @@ export function useRAGStream(threadId: string) {
     messages,
     isLoading,
     isLoadingHistory,
+    historyError,
     rateLimitSeconds,
     sendMessage,
     stopStreaming,
+    reloadHistory,
     submitFeedback,
   }
 }
