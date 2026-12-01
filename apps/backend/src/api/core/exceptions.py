@@ -19,12 +19,14 @@ class AppException(Exception):
         error_code: str = "INTERNAL_SERVER_ERROR",
         message: str = "An unexpected server error occurred.",
         details: Any = None,
+        headers: dict[str, str] | None = None,
     ):
         super().__init__(message)
         self.status_code = status_code
         self.error_code = error_code
         self.message = message
         self.details = details
+        self.headers = headers
 
 
 class EntityNotFoundException(AppException):
@@ -124,6 +126,25 @@ class ConflictException(AppException):
         )
 
 
+class TooManyRequestsException(AppException):
+    """Raised when a client exceeds rate limits or concurrency quotas (429 Too Many Requests)."""
+
+    def __init__(
+        self,
+        message: str = "Too many requests. Please try again later.",
+        retry_after: int = 1,
+        details: Any = None,
+    ):
+        safe_retry = max(1, int(retry_after))
+        super().__init__(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            error_code="RATE_LIMIT_EXCEEDED",
+            message=message,
+            details=details,
+            headers={"Retry-After": str(safe_retry)},
+        )
+
+
 # Standardized Error Response Formatter
 def format_error_response(
     status_code: int,
@@ -180,6 +201,7 @@ async def app_exception_handler(request: Request, exc: AppException) -> JSONResp
         error_code=exc.error_code,
         message=exc.message,
         details=exc.details,
+        headers=exc.headers,
     )
 
 

@@ -143,6 +143,18 @@ class Settings(BaseSettings):
     COOKIE_SAMESITE: str = "lax"  # CSRF mitigation: "lax", "strict", or "none"
     COOKIE_PATH: str = "/"  # Root path so cookie is stored for the entire origin
 
+    # Reverse Proxy & RAG Rate Limiting (in-memory per-process limits)
+    TRUSTED_PROXIES: str | list[str] = ["127.0.0.1", "::1"]
+    RAG_RATE_LIMIT_WINDOW_SECONDS: int = 60
+    RAG_RATE_LIMIT_GUEST_SEARCH: int = 20
+    RAG_RATE_LIMIT_USER_SEARCH: int = 60
+    RAG_RATE_LIMIT_GUEST_QUERY: int = 10
+    RAG_RATE_LIMIT_USER_QUERY: int = 30
+    RAG_RATE_LIMIT_GUEST_STREAM: int = 10
+    RAG_RATE_LIMIT_USER_STREAM: int = 30
+    RAG_MAX_CONCURRENT_STREAMS_GUEST: int = 2
+    RAG_MAX_CONCURRENT_STREAMS_USER: int = 4
+
     @field_validator("DEBUG", mode="before")
     @classmethod
     def parse_debug_env(cls, value: Any) -> bool:
@@ -177,6 +189,31 @@ class Settings(BaseSettings):
         if isinstance(value, (list, tuple)):
             return [str(p).strip().lower() for p in value if str(p).strip()]
         return default_providers
+
+    @field_validator("TRUSTED_PROXIES", mode="before")
+    @classmethod
+    def parse_trusted_proxies(cls, value: Any) -> list[str]:
+        """Support comma-separated string, JSON array, or list for TRUSTED_PROXIES in .env."""
+        import json
+
+        default_proxies = ["127.0.0.1", "::1"]
+        if value is None:
+            return default_proxies
+        if isinstance(value, str):
+            val = value.strip().strip("'\"")
+            if not val:
+                return []
+            if val.startswith("[") and val.endswith("]"):
+                try:
+                    parsed = json.loads(val)
+                    if isinstance(parsed, list):
+                        return [str(p).strip() for p in parsed if str(p).strip()]
+                except ValueError:
+                    pass
+            return [p.strip() for p in val.split(",") if p.strip()]
+        if isinstance(value, (list, tuple)):
+            return [str(p).strip() for p in value if str(p).strip()]
+        return default_proxies
 
     @field_validator(
         "GEMINI_API_KEY",
