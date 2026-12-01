@@ -6,6 +6,7 @@ from uuid import UUID
 
 from httpx import ASGITransport, AsyncClient
 
+from api.constants.enums import UserRole
 from api.core.dependencies import CurrentUser, get_current_user
 from api.main import app
 from api.models.user import User
@@ -21,7 +22,7 @@ class TestUsersMeApi(unittest.TestCase):
             username="testadmin",
             email="testadmin@huce.edu.vn",
             full_name="Test Administrator",
-            role="admin",
+            role=UserRole.ADMIN,
             is_active=True,
             created_at=now,
             updated_at=now,
@@ -39,7 +40,7 @@ class TestUsersMeApi(unittest.TestCase):
                 username="testadmin",
                 email="testadmin@huce.edu.vn",
                 full_name="Test Administrator",
-                role="admin",
+                role=UserRole.ADMIN,
                 is_active=True,
                 hashed_password="hash",
                 created_at=datetime.now(timezone.utc),
