@@ -201,7 +201,11 @@ async def stream_rag(
         else settings.RAG_MAX_CONCURRENT_STREAMS_GUEST
     )
     stream_key = f"rag:stream:{identity}"
-    acquired = await concurrency_guard.acquire(stream_key, max_streams)
+    acquired = await concurrency_guard.acquire(
+        stream_key,
+        max_streams,
+        ttl_seconds=float(settings.RAG_STREAM_SLOT_MAX_SECONDS),
+    )
     if not acquired:
         raise TooManyRequestsException(
             message="Bạn đang có quá nhiều phiên trả lời đồng thời. Vui lòng đợi phiên hiện tại hoàn tất.",
@@ -233,13 +237,18 @@ async def stream_rag(
             with anyio.CancelScope(shield=True):
                 await release_slot_once()
 
-    return _GuardedStreamingResponse(
-        guarded_stream(),
-        on_close=release_slot_once,
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
+    try:
+        return _GuardedStreamingResponse(
+            guarded_stream(),
+            on_close=release_slot_once,
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+    except BaseException:
+        with anyio.CancelScope(shield=True):
+            await release_slot_once()
+        raise

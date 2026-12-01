@@ -45,7 +45,12 @@ class RateLimiterBackend(Protocol):
 class ConcurrencyGuardBackend(Protocol):
     """Protocol for pluggable concurrent-stream slot guards (in-memory or Redis)."""
 
-    async def acquire(self, key: str, max_concurrent: int) -> bool: ...
+    async def acquire(
+        self,
+        key: str,
+        max_concurrent: int,
+        ttl_seconds: float | None = None,
+    ) -> bool: ...
 
     async def release(self, key: str) -> None: ...
 
@@ -124,35 +129,75 @@ class InMemorySlidingWindowRateLimiter:
 
 
 class InMemoryConcurrencyGuard:
-    """Per-process concurrent-stream slot counter with bounded key storage.
+    """Per-process concurrent-stream slot counter with lease TTL and bounded key storage.
 
-    Because state lives in process memory, multi-worker deployments multiply the
-    effective concurrent-stream cap by the worker count.
+    Each acquired slot carries a monotonic lease expiry (`ttl_seconds`) so even an
+    unexpectedly leaked slot expires automatically. Because state lives in process
+    memory, multi-worker deployments multiply the effective cap by the worker count.
     """
 
-    def __init__(self) -> None:
-        self._active: dict[str, int] = {}
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        default_ttl_seconds: float | None = None,
+    ) -> None:
+        self._clock = clock
+        self._default_ttl = default_ttl_seconds
+        self._leases: dict[str, deque[float]] = {}
 
-    async def acquire(self, key: str, max_concurrent: int) -> bool:
-        current = self._active.get(key, 0)
-        if current >= max_concurrent:
+    def _evict_expired(self, key: str, now: float) -> deque[float] | None:
+        leases = self._leases.get(key)
+        if leases is None:
+            return None
+        while leases and leases[0] <= now:
+            leases.popleft()
+        if not leases:
+            self._leases.pop(key, None)
+            return None
+        return leases
+
+    async def acquire(
+        self,
+        key: str,
+        max_concurrent: int,
+        ttl_seconds: float | None = None,
+    ) -> bool:
+        now = self._clock()
+        leases = self._evict_expired(key, now)
+        if leases is not None and len(leases) >= max_concurrent:
             return False
-        self._active[key] = current + 1
+        effective_ttl = (
+            ttl_seconds
+            if ttl_seconds is not None
+            else (
+                self._default_ttl
+                if self._default_ttl is not None
+                else float(settings.RAG_STREAM_SLOT_MAX_SECONDS)
+            )
+        )
+        if leases is None:
+            leases = deque()
+            self._leases[key] = leases
+        leases.append(now + max(1.0, effective_ttl))
         return True
 
     async def release(self, key: str) -> None:
-        current = self._active.get(key, 0)
-        if current <= 1:
-            self._active.pop(key, None)
-        else:
-            self._active[key] = current - 1
+        now = self._clock()
+        leases = self._evict_expired(key, now)
+        if leases is None:
+            return
+        leases.popleft()
+        if not leases:
+            self._leases.pop(key, None)
 
     def active_count(self, key: str) -> int:
-        return self._active.get(key, 0)
+        leases = self._evict_expired(key, self._clock())
+        return len(leases) if leases is not None else 0
 
     def clear(self) -> None:
-        """Reset all active slot counts (intended for tests)."""
-        self._active.clear()
+        """Reset all active slot leases (intended for tests)."""
+        self._leases.clear()
 
 
 def _is_trusted_proxy(peer_ip: str, trusted_proxies: Sequence[str]) -> bool:

@@ -306,3 +306,43 @@ async def test_rag_stream_mid_stream_cancel_releases_concurrency_slot(
         res = await client.post("/api/v1/rag/stream", json={"query": "after cancel"})
         assert res.status_code == 200
         assert guard.active_count("rag:stream:ip:127.0.0.1") == 0
+
+
+async def test_rag_stream_exception_after_acquire_releases_slot(monkeypatch: pytest.MonkeyPatch):
+    from api.v1.routes import rag as rag_route
+
+    limiter = InMemorySlidingWindowRateLimiter()
+    guard = InMemoryConcurrencyGuard()
+    mock_service = MagicMock()
+
+    def _boom_response(*args, **kwargs):
+        raise RuntimeError("response construction failed")
+
+    monkeypatch.setattr(rag_route, "_GuardedStreamingResponse", _boom_response)
+    monkeypatch.setattr(settings, "RAG_RATE_LIMIT_GUEST_STREAM", 10)
+    monkeypatch.setattr(settings, "RAG_MAX_CONCURRENT_STREAMS_GUEST", 1)
+
+    app.dependency_overrides[get_rag_service] = lambda: mock_service
+    app.dependency_overrides[get_rag_rate_limiter] = lambda: limiter
+    app.dependency_overrides[get_rag_concurrency_guard] = lambda: guard
+    app.dependency_overrides[get_optional_current_user] = lambda: None
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        with pytest.raises(RuntimeError, match="response construction failed"):
+            await client.post("/api/v1/rag/stream", json={"query": "trigger gap"})
+
+    assert guard.active_count("rag:stream:ip:127.0.0.1") == 0
+
+
+async def test_concurrency_guard_lease_ttl_expires_leaked_slot():
+    clock = FakeClock()
+    guard = InMemoryConcurrencyGuard(clock=clock, default_ttl_seconds=300.0)
+
+    assert await guard.acquire("k1", max_concurrent=1, ttl_seconds=60.0) is True
+    assert await guard.acquire("k1", max_concurrent=1, ttl_seconds=60.0) is False
+    assert guard.active_count("k1") == 1
+
+    # Advance past lease TTL without ever calling release()
+    clock.advance(61.0)
+    assert guard.active_count("k1") == 0
+    assert await guard.acquire("k1", max_concurrent=1, ttl_seconds=60.0) is True

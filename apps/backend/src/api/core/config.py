@@ -154,6 +154,7 @@ class Settings(BaseSettings):
     RAG_RATE_LIMIT_USER_STREAM: int = 30
     RAG_MAX_CONCURRENT_STREAMS_GUEST: int = 2
     RAG_MAX_CONCURRENT_STREAMS_USER: int = 4
+    RAG_STREAM_SLOT_MAX_SECONDS: int = 300
 
     @field_validator("DEBUG", mode="before")
     @classmethod
