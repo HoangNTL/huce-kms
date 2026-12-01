@@ -7,26 +7,11 @@ import { useChatStore } from "@/stores/use-chat-store"
 import { toast } from "@/components/ui/sonner"
 import { API_BASE_URL } from "@/config/env"
 import { ApiError, silentRefreshToken } from "@/lib/api-client"
+import { parseRetryAfter } from "../lib/retry-after"
 import { decideRetryAction } from "../lib/retry-decision"
 import { chatService } from "../services/chat-service"
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
-export function parseRetryAfterSeconds(headerValue: string | null, fallback = 5): number {
-  if (!headerValue) return fallback
-  const trimmed = headerValue.trim()
-  if (!trimmed) return fallback
-  if (/^\d+(\.\d+)?$/.test(trimmed)) {
-    const parsed = Math.ceil(Number(trimmed))
-    return Number.isFinite(parsed) && parsed >= 1 ? parsed : fallback
-  }
-  const dateMs = Date.parse(trimmed)
-  if (!Number.isNaN(dateMs)) {
-    const diffSec = Math.ceil((dateMs - Date.now()) / 1000)
-    return diffSec >= 1 ? diffSec : 1
-  }
-  return fallback
-}
 
 function formatDisplayTime(isoOrTime?: string): string {
   if (!isoOrTime) {
@@ -65,14 +50,14 @@ export function useRAGStream(threadId: string) {
   const isMountedRef = React.useRef(true)
   const lastStoppedAtRef = React.useRef<number>(0)
 
-  // Countdown timer for HTTP 429 Retry-After cooldown
+  // Countdown timer for HTTP 429 Retry-After cooldown (clears on unmount and thread change)
   React.useEffect(() => {
     if (rateLimitSeconds <= 0) return
     const timer = window.setInterval(() => {
       setRateLimitSeconds((prev) => (prev <= 1 ? 0 : prev - 1))
     }, 1000)
     return () => window.clearInterval(timer)
-  }, [rateLimitSeconds])
+  }, [rateLimitSeconds, threadId])
 
   // Register active stream abort callback so deleting this conversation aborts streaming first
   React.useEffect(() => {
@@ -285,7 +270,7 @@ export function useRAGStream(threadId: string) {
           }
 
           if (response.status === 429) {
-            const waitSeconds = parseRetryAfterSeconds(response.headers.get("retry-after"), 5)
+            const waitSeconds = parseRetryAfter(response.headers.get("retry-after"))
             const stillConcurrent = errData.details?.max_concurrent != null
             const friendlyMsg = stillConcurrent
               ? `Bạn đang có quá nhiều phiên trả lời đồng thời, vui lòng thử lại sau ${waitSeconds} giây.`

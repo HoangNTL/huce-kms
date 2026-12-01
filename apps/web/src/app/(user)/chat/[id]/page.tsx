@@ -67,18 +67,25 @@ function ChatDetailView({ threadId }: { threadId: string }) {
     return ""
   })
 
-  // Load categories for the optional scope filter (non-blocking)
+  // Load categories for the optional scope filter (non-blocking); reset selection if category no longer exists
   React.useEffect(() => {
     let cancelled = false
     categoryService
       .getCategories()
       .then((items) => {
-        if (!cancelled && Array.isArray(items)) {
-          setCategories(items.map((c) => ({ id: String(c.id), name: c.name })))
-        }
+        if (cancelled || !Array.isArray(items)) return
+        const mapped = items.map((c) => ({ id: String(c.id), name: c.name }))
+        setCategories(mapped)
+        setSelectedCategoryId((prev) =>
+          prev && !mapped.some((c) => c.id === prev) ? "" : prev
+        )
       })
       .catch(() => {
-        // Non-blocking: chat works without category filter
+        // Non-blocking: hide category selector, sending questions still works
+        if (!cancelled) {
+          setCategories([])
+          setSelectedCategoryId("")
+        }
       })
     return () => {
       cancelled = true
