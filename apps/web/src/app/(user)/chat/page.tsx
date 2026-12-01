@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { useRouter } from "next/navigation"
-import { ChatComposer } from "@/features/chat"
+import { ChatComposer, chatService, notifyConversationsUpdated } from "@/features/chat"
 import { ROUTES } from "@/constants/routes"
 
 const suggestionPrompts = [
@@ -22,20 +22,35 @@ const suggestionPrompts = [
 
 export default function NewChatPage() {
   const router = useRouter()
+  const [creating, setCreating] = React.useState(false)
 
   const handleSend = React.useCallback(
-    (promptMessage: string) => {
+    async (promptMessage: string) => {
       const trimmed = promptMessage.trim()
-      if (!trimmed) return
-      const newId = `thread-${Date.now()}`
+      if (!trimmed || creating) return
+      setCreating(true)
       try {
-        sessionStorage.setItem("huce_pending_query", trimmed)
-      } catch {
-        // Ignore storage error
+        let targetId = `thread-${Date.now()}`
+        try {
+          const conv = await chatService.createConversation()
+          if (conv?.id) {
+            targetId = conv.id
+            notifyConversationsUpdated()
+          }
+        } catch {
+          // Fallback to local thread ID if unauthenticated or offline
+        }
+        try {
+          sessionStorage.setItem("huce_pending_query", trimmed)
+        } catch {
+          // Ignore storage error
+        }
+        router.push(ROUTES.USER.CHAT_DETAIL(targetId))
+      } finally {
+        setCreating(false)
       }
-      router.push(ROUTES.USER.CHAT_DETAIL(newId))
     },
-    [router]
+    [creating, router]
   )
 
   return (
@@ -50,7 +65,7 @@ export default function NewChatPage() {
 
         {/* Input Composer in Center */}
         <div className="w-full text-left">
-          <ChatComposer onSend={handleSend} />
+          <ChatComposer onSend={handleSend} disabled={creating} />
         </div>
 
         {/* Compact 1-line suggestion chips */}
@@ -59,8 +74,9 @@ export default function NewChatPage() {
             <button
               key={idx}
               type="button"
+              disabled={creating}
               onClick={() => handleSend(item.prompt)}
-              className="inline-flex cursor-pointer items-center rounded-full border border-slate-200/80 bg-surface px-3.5 py-1.5 text-xs text-muted shadow-2xs transition-all hover:border-brand-primary/40 hover:bg-brand-primary/5 hover:text-brand-primary"
+              className="inline-flex cursor-pointer items-center rounded-full border border-slate-200/80 bg-surface px-3.5 py-1.5 text-xs text-muted shadow-2xs transition-all hover:border-brand-primary/40 hover:bg-brand-primary/5 hover:text-brand-primary disabled:opacity-50"
             >
               <span>{item.title}</span>
             </button>

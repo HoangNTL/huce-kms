@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { usePathname } from "next/navigation"
+import { usePathname, useRouter } from "next/navigation"
 import {
   LayoutDashboard,
   Users,
@@ -12,9 +12,17 @@ import {
   Plus,
   MessageSquare,
   History,
+  Trash2,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { toast } from "@/components/ui/sonner"
 import { useSidebarStore } from "@/stores/use-sidebar-store"
+import { useAuthStore } from "@/stores/use-auth-store"
+import {
+  CONVERSATIONS_UPDATED_EVENT,
+  chatService,
+  type Conversation,
+} from "@/features/chat"
 import { ROUTES } from "@/constants/routes"
 import { cn } from "@/lib/utils"
 
@@ -46,41 +54,57 @@ const adminNavItems = [
   },
 ]
 
-const sampleThreads = [
-  { id: "thread-1", title: "Quy định làm đồ án tốt nghiệp năm 2024" },
-  { id: "thread-2", title: "Điều kiện xét học bổng khuyến khích" },
-  { id: "thread-3", title: "Thủ tục xin cấp bảng điểm chính thức" },
-]
-
 export function AppSidebar() {
   const pathname = usePathname()
+  const router = useRouter()
   const { isUserCollapsed, isAdminCollapsed } = useSidebarStore()
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
 
   const isAdminContext = pathname.startsWith("/admin")
   const isCollapsed = isAdminContext ? isAdminCollapsed : isUserCollapsed
 
-  // Chat threads stored in localStorage for User context
-  const [threads] = React.useState(() => {
-    if (typeof window === "undefined") return sampleThreads
-    try {
-      const stored = localStorage.getItem("huce_recent_chat_threads")
-      if (stored) {
-        const parsed = JSON.parse(stored)
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          const merged = [...parsed]
-          for (const s of sampleThreads) {
-            if (!merged.some((m) => m.id === s.id)) {
-              merged.push(s)
-            }
+  const [rawThreads, setRawThreads] = React.useState<Conversation[]>([])
+  const threads = !isAdminContext && isAuthenticated ? rawThreads : []
+
+  React.useEffect(() => {
+    if (isAdminContext || !isAuthenticated) return
+    let cancelled = false
+
+    const fetchThreads = () => {
+      chatService
+        .getConversations(20)
+        .then((items) => {
+          if (!cancelled) {
+            setRawThreads(Array.isArray(items) ? items : [])
           }
-          return merged.slice(0, 10)
-        }
+        })
+        .catch(() => {
+          // Keep existing list on transient error
+        })
+    }
+
+    fetchThreads()
+    window.addEventListener(CONVERSATIONS_UPDATED_EVENT, fetchThreads)
+    return () => {
+      cancelled = true
+      window.removeEventListener(CONVERSATIONS_UPDATED_EVENT, fetchThreads)
+    }
+  }, [isAdminContext, isAuthenticated, pathname])
+
+  const handleDeleteThread = async (e: React.MouseEvent, threadId: string) => {
+    e.preventDefault()
+    e.stopPropagation()
+    try {
+      await chatService.deleteConversation(threadId)
+      setRawThreads((prev) => prev.filter((t) => t.id !== threadId))
+      toast.success("Đã xóa đoạn chat")
+      if (pathname === ROUTES.USER.CHAT_DETAIL(threadId)) {
+        router.push(ROUTES.USER.CHAT)
       }
     } catch {
-      // Ignore
+      toast.error("Không thể xóa đoạn chat")
     }
-    return sampleThreads
-  })
+  }
 
   return (
     <aside
@@ -161,26 +185,48 @@ export function AppSidebar() {
               </div>
             )}
 
+            {threads.length === 0 && !isCollapsed && (
+              <p className="px-3 py-2 text-xs text-muted">Chưa có đoạn chat nào.</p>
+            )}
+
             {threads.map((thread) => {
               const isActive = pathname === ROUTES.USER.CHAT_DETAIL(thread.id)
               return (
-                <Link
+                <div
                   key={thread.id}
-                  href={ROUTES.USER.CHAT_DETAIL(thread.id)}
-                  title={thread.title}
                   className={cn(
-                    "flex items-center rounded-lg transition-colors",
-                    isCollapsed
-                      ? "mx-auto h-10 w-10 justify-center"
-                      : "gap-2.5 px-3 py-2 text-xs font-medium",
+                    "group relative flex items-center rounded-lg transition-colors",
+                    isCollapsed ? "justify-center" : "",
                     isActive
                       ? "bg-brand-primary-subtle font-semibold text-brand-primary"
                       : "text-body hover:bg-brand-primary-subtle hover:text-brand-primary"
                   )}
                 >
-                  <MessageSquare className="h-4 w-4 shrink-0 opacity-80" />
-                  {!isCollapsed && <span className="truncate">{thread.title}</span>}
-                </Link>
+                  <Link
+                    href={ROUTES.USER.CHAT_DETAIL(thread.id)}
+                    title={thread.title}
+                    className={cn(
+                      "flex min-w-0 flex-1 items-center",
+                      isCollapsed
+                        ? "mx-auto h-10 w-10 justify-center"
+                        : "gap-2.5 px-3 py-2 pr-8 text-xs font-medium"
+                    )}
+                  >
+                    <MessageSquare className="h-4 w-4 shrink-0 opacity-80" />
+                    {!isCollapsed && <span className="truncate">{thread.title}</span>}
+                  </Link>
+                  {!isCollapsed && (
+                    <button
+                      type="button"
+                      onClick={(e) => handleDeleteThread(e, thread.id)}
+                      title="Xóa đoạn chat"
+                      aria-label={`Xóa đoạn chat ${thread.title}`}
+                      className="absolute right-1.5 hidden h-6 w-6 cursor-pointer items-center justify-center rounded-md text-muted transition-colors hover:bg-destructive/10 hover:text-destructive group-hover:flex"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
               )
             })}
           </div>

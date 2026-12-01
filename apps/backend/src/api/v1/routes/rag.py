@@ -3,6 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, status
 from fastapi.responses import StreamingResponse
 
+from api.core.dependencies import OptionalCurrentUserDep
 from api.schemas.common import BaseResponse
 from api.schemas.rag import (
     RAGQueryRequest,
@@ -107,6 +108,7 @@ async def query_rag(
 async def stream_rag(
     payload: RAGQueryRequest,
     service: RAGServiceDep,
+    current_user: OptionalCurrentUserDep = None,
 ):
     return StreamingResponse(
         service.stream_query(
@@ -115,6 +117,8 @@ async def stream_rag(
             top_k=payload.top_k,
             temperature=payload.temperature,
             history=payload.history,
+            conversation_id=payload.conversation_id,
+            user_id=current_user.id if current_user else None,
         ),
         media_type="text/event-stream",
         headers={

@@ -175,6 +175,22 @@ async def get_current_user(
 CurrentUserDep = Annotated[CurrentUser, Depends(get_current_user)]
 
 
+async def get_optional_current_user(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
+    db: DatabaseDep,
+) -> CurrentUser | None:
+    """Resolve authenticated user when Bearer token is present, or return None for anonymous requests."""
+    if not credentials:
+        return None
+    try:
+        return await get_current_user(credentials=credentials, db=db)
+    except (UnauthorizedException, ForbiddenException):
+        return None
+
+
+OptionalCurrentUserDep = Annotated[CurrentUser | None, Depends(get_optional_current_user)]
+
+
 def require_role(allowed_roles: list[UserRole | str | int]) -> Callable[[CurrentUser], CurrentUser]:
     """Higher-order dependency for Role-Based Access Control (RBAC)."""
     normalized_allowed: set[int] = set()

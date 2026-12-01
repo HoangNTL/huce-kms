@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from api.v1.routes import auth, categories, crawler, dashboard, documents, rag, users
+from api.v1.routes import auth, categories, chat, crawler, dashboard, documents, rag, users
 
 api_router = APIRouter()
 
@@ -32,6 +32,12 @@ api_router.include_router(
     rag.router,
     prefix="/rag",
     tags=["RAG & Search"],
+)
+
+api_router.include_router(
+    chat.router,
+    prefix="/chat",
+    tags=["Chat History"],
 )
 
 api_router.include_router(

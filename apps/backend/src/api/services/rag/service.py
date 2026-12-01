@@ -6,8 +6,11 @@ from collections.abc import AsyncGenerator, Sequence
 from uuid import UUID
 
 from api.core.config import settings
+from api.core.database import async_session_factory
 from api.core.exceptions import BadRequestException
+from api.repositories.chat import ChatConversationRepository, ChatMessageRepository
 from api.repositories.document_chunk import DocumentChunkRepository
+from api.services.chat import ChatService
 from api.schemas.rag import (
     ChatHistoryMessage,
     CitationSource,
@@ -312,6 +315,43 @@ class RAGService:
                 message=f"Error generating answer via AI provider: {str(e)}"
             ) from e
 
+    @staticmethod
+    async def _persist_chat_turn(
+        *,
+        conversation_id: UUID | None,
+        user_id: UUID | None,
+        user_content: str,
+        assistant_content: str,
+        sources: list[CitationSource],
+    ) -> dict[str, str] | None:
+        """Persist a completed RAG turn to PostgreSQL in a short-lived session (safe for SSE)."""
+        if not conversation_id or not user_id or not assistant_content.strip():
+            return None
+        try:
+            async with async_session_factory() as session:
+                chat_service = ChatService(
+                    conversation_repo=ChatConversationRepository(session),
+                    message_repo=ChatMessageRepository(session),
+                )
+                conv, user_msg, assistant_msg = await chat_service.append_turn(
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                    user_content=user_content,
+                    assistant_content=assistant_content,
+                    citations=[s.model_dump(mode="json") for s in sources],
+                )
+                await session.commit()
+                return {
+                    "type": "saved",
+                    "conversation_id": str(conv.id),
+                    "user_message_id": str(user_msg.id),
+                    "assistant_message_id": str(assistant_msg.id),
+                    "title": conv.title,
+                }
+        except Exception as exc:
+            logger.warning("Failed to persist chat turn for conversation %s: %s", conversation_id, exc)
+            return None
+
     async def stream_query(
         self,
         query: str,
@@ -319,13 +359,31 @@ class RAGService:
         top_k: int = 5,
         temperature: float = 0.3,
         history: Sequence[ChatHistoryMessage] | None = None,
+        conversation_id: UUID | None = None,
+        user_id: UUID | None = None,
     ) -> AsyncGenerator[str, None]:
         """Execute RAG query yielding Server-Sent Events (SSE) tokens for real-time chat streaming."""
+        effective_history = history
+        if not effective_history and conversation_id and user_id:
+            try:
+                async with async_session_factory() as session:
+                    chat_service = ChatService(
+                        conversation_repo=ChatConversationRepository(session),
+                        message_repo=ChatMessageRepository(session),
+                    )
+                    effective_history = await chat_service.get_recent_history(
+                        conversation_id=conversation_id,
+                        user_id=user_id,
+                        limit=settings.RAG_MAX_HISTORY_TURNS,
+                    )
+            except Exception as exc:
+                logger.warning("Could not load DB history for conversation %s: %s", conversation_id, exc)
+
         augmented_prompt, sources, stats = await self._prepare_rag_context(
             query=query,
             category_id=category_id,
             top_k=top_k,
-            history=history,
+            history=effective_history,
         )
 
         if augmented_prompt is None:
@@ -335,6 +393,15 @@ class RAGService:
             )
             yield f"data: {json.dumps({'type': 'token', 'content': fallback_text}, ensure_ascii=False)}\n\n"
             yield f"data: {json.dumps({'type': 'sources', 'sources': []}, ensure_ascii=False)}\n\n"
+            saved = await self._persist_chat_turn(
+                conversation_id=conversation_id,
+                user_id=user_id,
+                user_content=query,
+                assistant_content=fallback_text,
+                sources=[],
+            )
+            if saved:
+                yield f"data: {json.dumps(saved, ensure_ascii=False)}\n\n"
             yield "data: [DONE]\n\n"
             return
 
@@ -345,9 +412,11 @@ class RAGService:
         )
 
         t_gen = time.perf_counter()
+        collected_tokens: list[str] = []
         try:
             async for token in self.generation_manager.generate_stream(gen_request):
                 if token.content:
+                    collected_tokens.append(token.content)
                     payload = {"type": "token", "content": token.content}
                     yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
@@ -365,6 +434,20 @@ class RAGService:
                 "sources": [s.model_dump(mode="json") for s in sources],
             }
             yield f"data: {json.dumps(sources_payload, ensure_ascii=False)}\n\n"
+
+            full_answer = "".join(collected_tokens).strip()
+            if full_answer:
+                citation_check = validate_citations(full_answer, total_sources=len(sources))
+                saved = await self._persist_chat_turn(
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                    user_content=query,
+                    assistant_content=citation_check.cleaned_answer,
+                    sources=sources,
+                )
+                if saved:
+                    yield f"data: {json.dumps(saved, ensure_ascii=False)}\n\n"
+
             yield "data: [DONE]\n\n"
 
         except Exception as e:

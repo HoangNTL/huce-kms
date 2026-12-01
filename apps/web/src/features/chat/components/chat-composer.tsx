@@ -13,6 +13,8 @@ interface ChatComposerProps {
   className?: string
 }
 
+const MAX_QUERY_LENGTH = 1000
+
 export function ChatComposer({
   onSend,
   disabled = false,
@@ -30,7 +32,7 @@ export function ChatComposer({
   }
 
   const handleSend = () => {
-    const trimmed = input.trim()
+    const trimmed = input.trim().slice(0, MAX_QUERY_LENGTH)
     if (!trimmed || disabled) return
     onSend(trimmed)
     setInput("")
@@ -46,17 +48,30 @@ export function ChatComposer({
       <Textarea
         ref={textareaRef}
         value={input}
-        onChange={(e) => setInput(e.target.value)}
+        onChange={(e) => setInput(e.target.value.slice(0, MAX_QUERY_LENGTH))}
         onKeyDown={handleKeyDown}
         placeholder={placeholder}
         disabled={disabled}
+        maxLength={MAX_QUERY_LENGTH}
         rows={2}
         className="min-h-[50px] resize-none border-0 bg-transparent p-1 text-sm text-heading placeholder:text-slate-400 dark:placeholder:text-slate-500 focus-visible:ring-0 focus-visible:outline-none"
       />
       <div className="flex items-center justify-between pt-2">
-        <span className="text-2xs text-muted hidden sm:inline">
-          Shift + Enter để xuống dòng
-        </span>
+        <div className="flex items-center gap-3">
+          <span className="hidden text-2xs text-muted sm:inline">
+            Shift + Enter để xuống dòng
+          </span>
+          {input.length > 800 && (
+            <span
+              className={cn(
+                "text-2xs font-medium",
+                input.length >= MAX_QUERY_LENGTH ? "text-destructive" : "text-muted"
+              )}
+            >
+              {input.length}/{MAX_QUERY_LENGTH}
+            </span>
+          )}
+        </div>
 
         <Button
           size="icon"

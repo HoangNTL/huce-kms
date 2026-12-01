@@ -6,73 +6,121 @@ import { useAuthStore } from "@/stores/use-auth-store"
 import { toast } from "@/components/ui/sonner"
 import { API_BASE_URL } from "@/config/env"
 import { silentRefreshToken } from "@/lib/api-client"
+import { chatService, notifyConversationsUpdated } from "../services/chat-service"
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function formatDisplayTime(isoOrTime?: string): string {
+  if (!isoOrTime) {
+    return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+  }
+  const parsed = Date.parse(isoOrTime)
+  if (Number.isNaN(parsed)) return isoOrTime
+  return new Date(parsed).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+}
 
 export function useRAGStream(threadId: string) {
+  const isPersistedThread = UUID_RE.test(threadId)
+  const [title, setTitle] = React.useState<string>("Hỏi đáp quy chế, tài liệu")
   const [messages, setMessages] = React.useState<ChatMessage[]>(() => {
-    if (typeof window === "undefined") return []
+    if (isPersistedThread || typeof window === "undefined") return []
     try {
       const stored = localStorage.getItem(`huce_chat_thread_${threadId}`)
       if (stored) {
         const parsed = JSON.parse(stored)
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed
-        }
+        if (Array.isArray(parsed)) return parsed
       }
     } catch {
       // Ignore storage read error
     }
     return []
   })
+  const [loadedThreadId, setLoadedThreadId] = React.useState<string | null>(
+    isPersistedThread ? null : threadId
+  )
   const [isLoading, setIsLoading] = React.useState(false)
+  const isLoadingHistory = isPersistedThread && loadedThreadId !== threadId
 
-  // Save messages to local storage whenever they change
-  const saveMessages = React.useCallback(
+  // Load existing conversation from PostgreSQL for persisted UUID threads
+  React.useEffect(() => {
+    if (!isPersistedThread) return
+    let cancelled = false
+
+    chatService
+      .getConversation(threadId)
+      .then((conv) => {
+        if (cancelled) return
+        if (conv.title) setTitle(conv.title)
+        const loaded: ChatMessage[] = (conv.messages || []).map((m) => ({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+          citations: m.citations || [],
+          feedback: m.feedback || undefined,
+          created_at: formatDisplayTime(m.created_at),
+        }))
+        setMessages(loaded)
+      })
+      .catch(() => {
+        if (!cancelled) setMessages([])
+      })
+      .finally(() => {
+        if (!cancelled) setLoadedThreadId(threadId)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [threadId, isPersistedThread])
+
+  const saveLegacyLocal = React.useCallback(
     (newMessages: ChatMessage[]) => {
-      setMessages(newMessages)
+      if (isPersistedThread) return
       try {
-        localStorage.setItem(`huce_chat_thread_${threadId}`, JSON.stringify(newMessages))
-        
-        // Also update recent threads list
-        const recentThreadsKey = "huce_recent_chat_threads"
-        const existing = localStorage.getItem(recentThreadsKey)
-        let list: Array<{ id: string; title: string; updatedAt: string }> = existing ? JSON.parse(existing) : []
-        
-        const firstUserMsg = newMessages.find((m) => m.role === "user")
-        const title = firstUserMsg ? firstUserMsg.content.slice(0, 50) : `Phiên hỏi đáp #${threadId}`
-        
-        list = list.filter((item) => item.id !== threadId)
-        list.unshift({ id: threadId, title, updatedAt: new Date().toISOString() })
-        localStorage.setItem(recentThreadsKey, JSON.stringify(list.slice(0, 10)))
+        localStorage.setItem(
+          `huce_chat_thread_${threadId}`,
+          JSON.stringify(newMessages.slice(-50))
+        )
       } catch {
         // Ignore storage write error
       }
     },
-    [threadId]
+    [threadId, isPersistedThread]
   )
 
   const sendMessage = React.useCallback(
     async (query: string, categoryId?: string | number) => {
-      const trimmed = query.trim()
+      const trimmed = query.trim().slice(0, 1000)
       if (!trimmed || isLoading) return
 
+      const tempUserId = `user-${Date.now()}`
+      const tempAssistantId = `assistant-${Date.now()}`
+      const nowLabel = formatDisplayTime()
+
       const userMsg: ChatMessage = {
-        id: `user-${Date.now()}`,
+        id: tempUserId,
         role: "user",
         content: trimmed,
-        created_at: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        created_at: nowLabel,
       }
 
-      const assistantMsgId = `assistant-${Date.now()}`
       const assistantMsg: ChatMessage = {
-        id: assistantMsgId,
+        id: tempAssistantId,
         role: "assistant",
         content: "",
         citations: [],
-        created_at: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        created_at: nowLabel,
       }
 
-      const updated = [...messages, userMsg, assistantMsg]
-      setMessages(updated)
+      const recentHistory = messages
+        .filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim().length > 0)
+        .slice(-6)
+        .map((m) => ({
+          role: m.role as "user" | "assistant",
+          content: m.content.slice(0, 1500),
+        }))
+
+      setMessages((prev) => [...prev, userMsg, assistantMsg])
       setIsLoading(true)
 
       const streamEndpoint = `${API_BASE_URL}/rag/stream`
@@ -83,16 +131,9 @@ export function useRAGStream(threadId: string) {
         ...(t ? { Authorization: `Bearer ${t}` } : {}),
       })
 
-      const recentHistory = messages
-        .filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim().length > 0)
-        .slice(-6)
-        .map((m) => ({
-          role: m.role as "user" | "assistant",
-          content: m.content.slice(0, 1500),
-        }))
-
       const reqBody = JSON.stringify({
         query: trimmed,
+        conversation_id: isPersistedThread ? threadId : null,
         category_id: categoryId || null,
         top_k: 5,
         temperature: 0.3,
@@ -107,7 +148,6 @@ export function useRAGStream(threadId: string) {
           body: reqBody,
         })
 
-        // If access token expired, attempt silent refresh via HttpOnly cookie and retry once
         if (response.status === 401) {
           const renewedToken = await silentRefreshToken()
           if (renewedToken) {
@@ -133,6 +173,8 @@ export function useRAGStream(threadId: string) {
         const decoder = new TextDecoder("utf-8")
         let streamedContent = ""
         let citations: Citation[] = []
+        let savedUserId = tempUserId
+        let savedAssistantId = tempAssistantId
         let buffer = ""
 
         while (true) {
@@ -148,9 +190,7 @@ export function useRAGStream(threadId: string) {
             if (!trimmedLine.startsWith("data:")) continue
 
             const dataContent = trimmedLine.replace(/^data:\s*/, "")
-            if (dataContent === "[DONE]") {
-              continue
-            }
+            if (dataContent === "[DONE]") continue
 
             try {
               const parsed = JSON.parse(dataContent)
@@ -158,16 +198,21 @@ export function useRAGStream(threadId: string) {
                 streamedContent += parsed.content || ""
                 setMessages((prev) =>
                   prev.map((m) =>
-                    m.id === assistantMsgId ? { ...m, content: streamedContent } : m
+                    m.id === tempAssistantId ? { ...m, content: streamedContent } : m
                   )
                 )
               } else if (parsed.type === "sources") {
                 citations = parsed.sources || []
                 setMessages((prev) =>
                   prev.map((m) =>
-                    m.id === assistantMsgId ? { ...m, citations } : m
+                    m.id === tempAssistantId ? { ...m, citations } : m
                   )
                 )
+              } else if (parsed.type === "saved") {
+                if (parsed.user_message_id) savedUserId = parsed.user_message_id
+                if (parsed.assistant_message_id) savedAssistantId = parsed.assistant_message_id
+                if (parsed.title) setTitle(parsed.title)
+                notifyConversationsUpdated()
               } else if (parsed.type === "error") {
                 toast.error("Lỗi tạo câu trả lời", {
                   description: parsed.message,
@@ -179,54 +224,73 @@ export function useRAGStream(threadId: string) {
           }
         }
 
-        // Finalize state and save to local storage
-        const finalized = updated.map((m) =>
-          m.id === assistantMsgId
-            ? {
+        setMessages((prev) => {
+          const finalized = prev.map((m) => {
+            if (m.id === tempUserId) {
+              return { ...m, id: savedUserId }
+            }
+            if (m.id === tempAssistantId) {
+              return {
                 ...m,
+                id: savedAssistantId,
                 content:
                   streamedContent ||
                   "Hệ thống không tìm thấy tài liệu phù hợp để trả lời câu hỏi của bạn.",
                 citations,
               }
-            : m
-        )
-        saveMessages(finalized)
+            }
+            return m
+          })
+          saveLegacyLocal(finalized)
+          return finalized
+        })
       } catch (err) {
         console.error("RAG stream error:", err)
         const errorMessage = err instanceof Error ? err.message : "Lỗi kết nối máy chủ AI"
         toast.error("Không thể hoàn thành câu trả lời", {
           description: errorMessage,
         })
-        const finalized = updated.map((m) =>
-          m.id === assistantMsgId
-            ? {
-                ...m,
-                content: `Rất tiếc, đã xảy ra lỗi trong quá trình xử lý câu hỏi: ${errorMessage}. Vui lòng thử lại sau.`,
-              }
-            : m
-        )
-        saveMessages(finalized)
+        setMessages((prev) => {
+          const finalized = prev.map((m) =>
+            m.id === tempAssistantId
+              ? {
+                  ...m,
+                  content: `Rất tiếc, đã xảy ra lỗi trong quá trình xử lý câu hỏi: ${errorMessage}. Vui lòng thử lại sau.`,
+                }
+              : m
+          )
+          saveLegacyLocal(finalized)
+          return finalized
+        })
       } finally {
         setIsLoading(false)
       }
     },
-    [messages, isLoading, saveMessages]
+    [messages, isLoading, isPersistedThread, threadId, saveLegacyLocal]
   )
 
-  const clearMessages = React.useCallback(() => {
-    setMessages([])
-    try {
-      localStorage.removeItem(`huce_chat_thread_${threadId}`)
-    } catch {
-      // Ignore
-    }
-  }, [threadId])
+  const submitFeedback = React.useCallback(
+    async (messageId: string, feedback: "like" | "dislike" | null) => {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === messageId ? { ...m, feedback: feedback || undefined } : m))
+      )
+      if (!UUID_RE.test(messageId)) return
+      try {
+        await chatService.submitFeedback(messageId, feedback)
+      } catch {
+        toast.error("Không thể lưu đánh giá lên máy chủ")
+      }
+    },
+    []
+  )
 
   return {
+    title,
     messages,
     isLoading,
+    isLoadingHistory,
+    isPersistedThread,
     sendMessage,
-    clearMessages,
+    submitFeedback,
   }
 }

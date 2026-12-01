@@ -54,6 +54,10 @@ class ChatHistoryMessage(BaseModel):
 
 class RAGQueryRequest(BaseModel):
     query: str = Field(..., min_length=2, max_length=1000, description="User question or inquiry")
+    conversation_id: UUID | None = Field(
+        default=None,
+        description="Optional conversation ID to persist turns into PostgreSQL",
+    )
     category_id: UUID | None = Field(default=None, description="Optional category filter")
     top_k: int = Field(default=5, ge=1, le=15, description="Number of context chunks to retrieve")
     temperature: float = Field(default=0.3, ge=0.0, le=2.0, description="LLM sampling temperature")

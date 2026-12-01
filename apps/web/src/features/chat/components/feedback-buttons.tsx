@@ -10,7 +10,7 @@ interface FeedbackButtonsProps {
   messageId: string
   contentToCopy: string
   initialFeedback?: "like" | "dislike"
-  onFeedback?: (messageId: string, type: "like" | "dislike") => void
+  onFeedback?: (messageId: string, type: "like" | "dislike" | null) => void
   className?: string
 }
 
@@ -21,14 +21,16 @@ export function FeedbackButtons({
   onFeedback,
   className,
 }: FeedbackButtonsProps) {
-  const [feedback, setFeedback] = React.useState<"like" | "dislike" | undefined>(initialFeedback)
+  const [localFeedback, setLocalFeedback] = React.useState<"like" | "dislike" | undefined>(initialFeedback)
   const [copied, setCopied] = React.useState(false)
+  const feedback = onFeedback ? initialFeedback : localFeedback
 
   const handleFeedback = (type: "like" | "dislike") => {
     const next = feedback === type ? undefined : type
-    setFeedback(next)
-    if (next && onFeedback) {
-      onFeedback(messageId, next)
+    if (onFeedback) {
+      onFeedback(messageId, next ?? null)
+    } else {
+      setLocalFeedback(next)
     }
     if (next === "like") {
       toast.success("Cảm ơn đánh giá tích cực của bạn!")
