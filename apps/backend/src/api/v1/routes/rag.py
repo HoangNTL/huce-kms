@@ -1,8 +1,10 @@
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Annotated
 
+import anyio
 from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from api.core.config import settings
 from api.core.dependencies import OptionalCurrentUserDep
@@ -149,6 +151,28 @@ async def query_rag(
     )
 
 
+class _GuardedStreamingResponse(StreamingResponse):
+    """StreamingResponse that guarantees async cleanup even on mid-stream disconnect/cancel."""
+
+    def __init__(
+        self,
+        content: AsyncGenerator[str, None],
+        *,
+        on_close: Callable[[], Awaitable[None]],
+        media_type: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(content, media_type=media_type, headers=headers)
+        self._on_close = on_close
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self._on_close()
+
+
 @router.post(
     "/stream",
     status_code=status.HTTP_200_OK,
@@ -185,6 +209,14 @@ async def stream_rag(
             details={"endpoint": "stream", "max_concurrent": max_streams},
         )
 
+    released = False
+
+    async def release_slot_once() -> None:
+        nonlocal released
+        if not released:
+            released = True
+            await concurrency_guard.release(stream_key)
+
     async def guarded_stream() -> AsyncGenerator[str, None]:
         try:
             async for chunk in service.stream_query(
@@ -198,10 +230,12 @@ async def stream_rag(
             ):
                 yield chunk
         finally:
-            await concurrency_guard.release(stream_key)
+            with anyio.CancelScope(shield=True):
+                await release_slot_once()
 
-    return StreamingResponse(
+    return _GuardedStreamingResponse(
         guarded_stream(),
+        on_close=release_slot_once,
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

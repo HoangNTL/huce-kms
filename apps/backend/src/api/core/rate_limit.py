@@ -9,6 +9,7 @@ share quotas across workers without changing route handlers.
 from __future__ import annotations
 
 import ipaddress
+import logging
 import math
 import time
 from collections import deque
@@ -21,6 +22,8 @@ from fastapi import Request
 
 from api.core.config import settings
 from api.core.dependencies import CurrentUser
+
+logger = logging.getLogger("huce_kms.rate_limit")
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,21 +161,19 @@ def _is_trusted_proxy(peer_ip: str, trusted_proxies: Sequence[str]) -> bool:
     try:
         peer_addr = ipaddress.ip_address(peer_ip)
     except ValueError:
-        return peer_ip in trusted_proxies
+        return False
 
     for entry in trusted_proxies:
         candidate = entry.strip()
         if not candidate:
             continue
         try:
-            if "/" in candidate:
-                if peer_addr in ipaddress.ip_network(candidate, strict=False):
-                    return True
-            elif peer_addr == ipaddress.ip_address(candidate):
-                return True
+            network = ipaddress.ip_network(candidate, strict=False)
         except ValueError:
-            if peer_ip == candidate:
-                return True
+            logger.warning("Ignoring malformed TRUSTED_PROXIES entry: %r", candidate)
+            continue
+        if peer_addr in network:
+            return True
     return False
 
 

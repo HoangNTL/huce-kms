@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections.abc import AsyncGenerator
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -8,7 +9,7 @@ from httpx import ASGITransport, AsyncClient
 from starlette.requests import Request
 
 from api.constants.enums import UserRole
-from api.core.config import settings
+from api.core.config import Settings, settings
 from api.core.dependencies import CurrentUser, get_optional_current_user
 from api.core.rate_limit import (
     InMemoryConcurrencyGuard,
@@ -73,6 +74,30 @@ def test_get_client_ip_respects_trusted_proxies_only():
     # Trusted proxy peer honors right-most non-trusted hop in X-Forwarded-For
     req_trusted = _make_request("127.0.0.1", xff="198.51.100.99, 10.0.0.5")
     assert get_client_ip(req_trusted, trusted_proxies=["127.0.0.1", "10.0.0.0/8"]) == "198.51.100.99"
+
+
+def test_trusted_proxies_cidr_ipv4_ipv6_and_malformed_warning(caplog: pytest.LogCaptureFixture):
+    with caplog.at_level(logging.WARNING):
+        parsed = Settings.parse_trusted_proxies("10.0.0.0/8, fd00::/8, bad-cidr-entry, 999.0.0.1/24")
+
+    assert parsed == ["10.0.0.0/8", "fd00::/8"]
+    assert any("bad-cidr-entry" in rec.message for rec in caplog.records)
+    assert any("999.0.0.1/24" in rec.message for rec in caplog.records)
+
+    # IPv4 CIDR match
+    req_v4 = _make_request("10.24.5.9", xff="198.51.100.42")
+    assert get_client_ip(req_v4, trusted_proxies=parsed) == "198.51.100.42"
+
+    # IPv6 CIDR match
+    req_v6 = _make_request("fd00::1234", xff="2001:db8::55")
+    assert get_client_ip(req_v6, trusted_proxies=parsed) == "2001:db8::55"
+
+    # Malformed runtime entry is ignored with warning and does not crash
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        req_direct = _make_request("203.0.113.7", xff="198.51.100.1")
+        assert get_client_ip(req_direct, trusted_proxies=["not-valid-ip"]) == "203.0.113.7"
+    assert any("not-valid-ip" in rec.message for rec in caplog.records)
 
 
 async def test_sliding_window_rate_limiter_resets_and_evicts_stale_keys():
@@ -210,4 +235,57 @@ async def test_rag_stream_concurrent_cap_and_slot_release_on_error(monkeypatch: 
         mock_service.stream_query = failing_stream
         with pytest.raises(RuntimeError, match="boom"):
             await client.post("/api/v1/rag/stream", json={"query": "test fail"})
+        assert guard.active_count("rag:stream:ip:127.0.0.1") == 0
+
+
+async def test_rag_stream_mid_stream_cancel_releases_concurrency_slot(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    limiter = InMemorySlidingWindowRateLimiter()
+    guard = InMemoryConcurrencyGuard()
+    first_chunk_sent = asyncio.Event()
+    never_finish = asyncio.Event()
+
+    async def hanging_stream(**kwargs) -> AsyncGenerator[str, None]:
+        first_chunk_sent.set()
+        yield 'data: {"type": "token", "content": "chunk-1"}\n\n'
+        await never_finish.wait()
+        yield "data: [DONE]\n\n"
+
+    mock_service = MagicMock()
+    mock_service.stream_query = hanging_stream
+
+    monkeypatch.setattr(settings, "RAG_RATE_LIMIT_GUEST_STREAM", 10)
+    monkeypatch.setattr(settings, "RAG_MAX_CONCURRENT_STREAMS_GUEST", 1)
+
+    app.dependency_overrides[get_rag_service] = lambda: mock_service
+    app.dependency_overrides[get_rag_rate_limiter] = lambda: limiter
+    app.dependency_overrides[get_rag_concurrency_guard] = lambda: guard
+    app.dependency_overrides[get_optional_current_user] = lambda: None
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async def open_and_hang() -> None:
+            async with client.stream("POST", "/api/v1/rag/stream", json={"query": "cancel me"}) as resp:
+                async for _ in resp.aiter_text():
+                    pass
+
+        stream_task = asyncio.create_task(open_and_hang())
+        await asyncio.wait_for(first_chunk_sent.wait(), timeout=2.0)
+        assert guard.active_count("rag:stream:ip:127.0.0.1") == 1
+
+        # Simulate client disconnect / mid-stream cancellation
+        stream_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await stream_task
+
+        # Slot must be released immediately after cancellation
+        assert guard.active_count("rag:stream:ip:127.0.0.1") == 0
+
+        # Subsequent stream can acquire the slot again
+        async def quick_stream(**kwargs) -> AsyncGenerator[str, None]:
+            yield "data: [DONE]\n\n"
+
+        mock_service.stream_query = quick_stream
+        res = await client.post("/api/v1/rag/stream", json={"query": "after cancel"})
+        assert res.status_code == 200
         assert guard.active_count("rag:stream:ip:127.0.0.1") == 0

@@ -193,13 +193,20 @@ class Settings(BaseSettings):
     @field_validator("TRUSTED_PROXIES", mode="before")
     @classmethod
     def parse_trusted_proxies(cls, value: Any) -> list[str]:
-        """Support comma-separated string, JSON array, or list for TRUSTED_PROXIES in .env."""
-        import json
+        """Support comma-separated string, JSON array, or list for TRUSTED_PROXIES in .env.
 
+        Validates each IP/CIDR entry at startup: malformed entries are ignored with a warning.
+        """
+        import ipaddress
+        import json
+        import logging
+
+        logger = logging.getLogger("huce_kms.config")
         default_proxies = ["127.0.0.1", "::1"]
+        raw_entries: list[str]
         if value is None:
-            return default_proxies
-        if isinstance(value, str):
+            raw_entries = default_proxies
+        elif isinstance(value, str):
             val = value.strip().strip("'\"")
             if not val:
                 return []
@@ -207,13 +214,26 @@ class Settings(BaseSettings):
                 try:
                     parsed = json.loads(val)
                     if isinstance(parsed, list):
-                        return [str(p).strip() for p in parsed if str(p).strip()]
+                        raw_entries = [str(p).strip() for p in parsed if str(p).strip()]
+                    else:
+                        raw_entries = [p.strip() for p in val.split(",") if p.strip()]
                 except ValueError:
-                    pass
-            return [p.strip() for p in val.split(",") if p.strip()]
-        if isinstance(value, (list, tuple)):
-            return [str(p).strip() for p in value if str(p).strip()]
-        return default_proxies
+                    raw_entries = [p.strip() for p in val.split(",") if p.strip()]
+            else:
+                raw_entries = [p.strip() for p in val.split(",") if p.strip()]
+        elif isinstance(value, (list, tuple)):
+            raw_entries = [str(p).strip() for p in value if str(p).strip()]
+        else:
+            raw_entries = default_proxies
+
+        valid_entries: list[str] = []
+        for entry in raw_entries:
+            try:
+                ipaddress.ip_network(entry, strict=False)
+                valid_entries.append(entry)
+            except ValueError:
+                logger.warning("Ignoring malformed TRUSTED_PROXIES entry: %r", entry)
+        return valid_entries
 
     @field_validator(
         "GEMINI_API_KEY",
