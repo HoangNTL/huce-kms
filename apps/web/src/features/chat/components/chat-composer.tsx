@@ -1,13 +1,15 @@
 "use client"
 
 import * as React from "react"
-import { Send } from "lucide-react"
+import { Send, Square } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 
 interface ChatComposerProps {
   onSend: (message: string) => void
+  onStop?: () => void
+  isStreaming?: boolean
   disabled?: boolean
   cooldownSeconds?: number
   placeholder?: string
@@ -18,6 +20,8 @@ const MAX_QUERY_LENGTH = 1000
 
 export function ChatComposer({
   onSend,
+  onStop,
+  isStreaming = false,
   disabled = false,
   cooldownSeconds = 0,
   placeholder = "Nhập câu hỏi của bạn...",
@@ -83,15 +87,30 @@ export function ChatComposer({
           )}
         </div>
 
-        <Button
-          size="icon"
-          onClick={handleSend}
-          disabled={!input.trim() || isSendBlocked}
-          className="h-8 w-8 rounded-xl bg-brand-primary text-white shadow-xs hover:bg-brand-primary-hover disabled:opacity-30 ml-auto"
-          aria-label={isCoolingDown ? `Đợi ${cooldownSeconds} giây để gửi lại` : "Gửi câu hỏi"}
-        >
-          <Send className="h-3.5 w-3.5" />
-        </Button>
+        {isStreaming && onStop ? (
+          <Button
+            type="button"
+            size="icon"
+            variant="destructive"
+            onClick={onStop}
+            className="ml-auto h-8 w-8 rounded-xl shadow-xs"
+            title="Dừng tạo câu trả lời"
+            aria-label="Dừng tạo câu trả lời"
+          >
+            <Square className="h-3.5 w-3.5 fill-current" />
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            size="icon"
+            onClick={handleSend}
+            disabled={!input.trim() || isSendBlocked}
+            className="h-8 w-8 rounded-xl bg-brand-primary text-white shadow-xs hover:bg-brand-primary-hover disabled:opacity-30 ml-auto"
+            aria-label={isCoolingDown ? `Đợi ${cooldownSeconds} giây để gửi lại` : "Gửi câu hỏi"}
+          >
+            <Send className="h-3.5 w-3.5" />
+          </Button>
+        )}
       </div>
     </div>
   )

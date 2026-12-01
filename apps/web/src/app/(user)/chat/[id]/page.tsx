@@ -32,6 +32,7 @@ function ChatDetailView({ threadId }: { threadId: string }) {
     isLoadingHistory,
     rateLimitSeconds,
     sendMessage,
+    stopStreaming,
     submitFeedback,
   } = useRAGStream(threadId)
   const scrollContainerRef = React.useRef<HTMLDivElement>(null)
@@ -174,7 +175,14 @@ function ChatDetailView({ threadId }: { threadId: string }) {
                   {/* Assistant actions: Copy, Feedback */}
                   {msg.role === "assistant" && msg.content && (
                     <div className="flex items-center justify-between border-t border-border/30 pt-2">
-                      <span className="text-3xs text-muted">{msg.created_at}</span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-3xs text-muted">{msg.created_at}</span>
+                        {msg.status === "stopped" && (
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-3xs font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                            Đã dừng
+                          </span>
+                        )}
+                      </div>
                       <FeedbackButtons
                         messageId={msg.id}
                         contentToCopy={msg.content}
@@ -204,6 +212,8 @@ function ChatDetailView({ threadId }: { threadId: string }) {
         <div className="mx-auto w-full max-w-3xl">
           <ChatComposer
             onSend={handleSend}
+            onStop={stopStreaming}
+            isStreaming={isLoading}
             disabled={isLoading || isLoadingHistory}
             cooldownSeconds={rateLimitSeconds}
           />

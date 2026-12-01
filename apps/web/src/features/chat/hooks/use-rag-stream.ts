@@ -58,6 +58,7 @@ export function useRAGStream(threadId: string) {
   const [rateLimitSeconds, setRateLimitSeconds] = React.useState(0)
   const isLoadingHistory = isPersistedThread && loadedThreadId !== threadId
   const abortControllerRef = React.useRef<AbortController | null>(null)
+  const activeAssistantIdRef = React.useRef<string | null>(null)
   const isMountedRef = React.useRef(true)
   const lastStoppedAtRef = React.useRef<number>(0)
 
@@ -165,6 +166,7 @@ export function useRAGStream(threadId: string) {
         }))
 
       setMessages((prev) => [...prev, userMsg, assistantMsg])
+      activeAssistantIdRef.current = tempAssistantId
       setIsLoading(true)
 
       const streamEndpoint = `${API_BASE_URL}/rag/stream`
@@ -398,6 +400,9 @@ export function useRAGStream(threadId: string) {
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null
         }
+        if (activeAssistantIdRef.current === tempAssistantId) {
+          activeAssistantIdRef.current = null
+        }
         if (isMountedRef.current) {
           setIsLoading(false)
         }
@@ -405,6 +410,31 @@ export function useRAGStream(threadId: string) {
     },
     [messages, isLoading, rateLimitSeconds, isPersistedThread, threadId, saveLegacyLocal]
   )
+
+  const stopStreaming = React.useCallback(() => {
+    const controller = abortControllerRef.current
+    if (!controller) return
+    lastStoppedAtRef.current = Date.now()
+    controller.abort()
+    abortControllerRef.current = null
+
+    const stoppedId = activeAssistantIdRef.current
+    activeAssistantIdRef.current = null
+    if (stoppedId) {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === stoppedId
+            ? {
+                ...m,
+                content: m.content || "Đã dừng tạo câu trả lời.",
+                status: "stopped" as const,
+              }
+            : m
+        )
+      )
+    }
+    setIsLoading(false)
+  }, [])
 
   const submitFeedback = React.useCallback(
     async (messageId: string, feedback: "like" | "dislike" | null) => {
@@ -427,6 +457,7 @@ export function useRAGStream(threadId: string) {
     isLoadingHistory,
     rateLimitSeconds,
     sendMessage,
+    stopStreaming,
     submitFeedback,
   }
 }
