@@ -16,6 +16,7 @@ import {
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/sonner"
+import { ConfirmDialog } from "@/components/shared/confirm-dialog"
 import { useSidebarStore } from "@/stores/use-sidebar-store"
 import { useAuthStore } from "@/stores/use-auth-store"
 import { useChatStore } from "@/stores/use-chat-store"
@@ -63,6 +64,7 @@ export function AppSidebar() {
   const fetchConversations = useChatStore((s) => s.fetchConversations)
   const deleteConversation = useChatStore((s) => s.deleteConversation)
   const threads = !isAdminContext && isAuthenticated ? conversations : []
+  const [pendingDelete, setPendingDelete] = React.useState<{ id: string; title: string } | null>(null)
 
   // Fetch once on mount / after login (never refetches on every URL change)
   React.useEffect(() => {
@@ -70,12 +72,21 @@ export function AppSidebar() {
     void fetchConversations()
   }, [isAdminContext, isAuthenticated, fetchConversations])
 
-  const handleDeleteThread = async (e: React.MouseEvent, threadId: string) => {
+  const handleRequestDelete = (
+    e: React.MouseEvent,
+    thread: { id: string; title: string }
+  ) => {
     e.preventDefault()
     e.stopPropagation()
-    const isViewingDeleted = pathname === ROUTES.USER.CHAT_DETAIL(threadId)
+    setPendingDelete(thread)
+  }
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete) return
+    const targetId = pendingDelete.id
+    const isViewingDeleted = pathname === ROUTES.USER.CHAT_DETAIL(targetId)
     try {
-      await deleteConversation(threadId)
+      await deleteConversation(targetId)
       toast.success("Đã xóa đoạn chat")
       if (isViewingDeleted) {
         router.push(ROUTES.USER.CHAT)
@@ -197,10 +208,10 @@ export function AppSidebar() {
                   {!isCollapsed && (
                     <button
                       type="button"
-                      onClick={(e) => handleDeleteThread(e, thread.id)}
+                      onClick={(e) => handleRequestDelete(e, { id: thread.id, title: thread.title })}
                       title="Xóa đoạn chat"
                       aria-label={`Xóa đoạn chat ${thread.title}`}
-                      className="absolute right-1.5 hidden h-6 w-6 cursor-pointer items-center justify-center rounded-md text-muted transition-colors hover:bg-destructive/10 hover:text-destructive group-hover:flex"
+                      className="absolute right-1.5 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-muted transition-opacity hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -211,6 +222,22 @@ export function AppSidebar() {
           </div>
         </>
       )}
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDelete(null)
+        }}
+        title="Xóa đoạn hội thoại?"
+        description={
+          pendingDelete
+            ? `Bạn có chắc muốn xóa đoạn chat "${pendingDelete.title}"? Thao tác này không thể hoàn tác.`
+            : "Bạn có chắc muốn xóa đoạn chat này?"
+        }
+        confirmText="Xóa"
+        cancelText="Hủy bỏ"
+        variant="destructive"
+        onConfirm={handleConfirmDelete}
+      />
     </aside>
   )
 }
