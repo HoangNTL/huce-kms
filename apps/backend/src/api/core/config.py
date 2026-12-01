@@ -156,6 +156,10 @@ class Settings(BaseSettings):
     RAG_MAX_CONCURRENT_STREAMS_USER: int = 4
     RAG_STREAM_SLOT_MAX_SECONDS: int = 300
 
+    # Dashboard Stats Cache & Health Probe Timeouts (per-process cache)
+    DASHBOARD_STATS_CACHE_TTL_SECONDS: float = 15.0
+    DASHBOARD_HEALTH_TIMEOUT_SECONDS: float = 2.5
+
     @field_validator("DEBUG", mode="before")
     @classmethod
     def parse_debug_env(cls, value: Any) -> bool:

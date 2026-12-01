@@ -53,6 +53,13 @@ class CooldownTracker:
         """Alias for get_remaining_seconds."""
         return self.get_remaining_seconds(provider)
 
+    def peek_cooldown_until(self, provider: str) -> float | None:
+        """Read-only inspection of cooldown expiry epoch without mutating internal state."""
+        expires_at = self._cooldowns.get(provider)
+        if expires_at is None or expires_at <= time.time():
+            return None
+        return expires_at
+
     def reset(self, provider: str | None = None) -> None:
         """Manually clear cooldown for one or all providers."""
         if provider:
