@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, File, Form, Path, Query, Response, Uploa
 from fastapi.responses import RedirectResponse
 
 from api.constants.enums import get_content_type_for_filename
-from api.core.dependencies import AdminUserDep, CurrentUserDep, DatabaseDep, PaginationDep
+from api.core.dependencies import AdminUserDep, DatabaseDep, PaginationDep
 from api.core.exceptions import BadRequestException, EntityNotFoundException
 from api.repositories.category import CategoryRepository
 from api.repositories.document import DocumentRepository
@@ -53,16 +53,16 @@ DocumentServiceDep = Annotated[DocumentService, Depends(get_document_service)]
     "/upload",
     response_model=BaseResponse[DocumentResponse],
     status_code=status.HTTP_202_ACCEPTED,
-    summary="Upload a document and queue background RAG indexing (PDF, TXT, MD, DOCX, XLSX)",
+    summary="Upload a document and queue background RAG indexing (Admin only)",
 )
 async def upload_document(
+    admin_user: AdminUserDep,
+    db: DatabaseDep,
+    service: DocumentServiceDep,
     file: UploadFile = File(..., description="Document file (.pdf, .txt, .md, .docx, .xlsx)"),
     title: str | None = Form(None, description="Document display title (defaults to filename)"),
     category_id: UUID | None = Form(None, description="Category identifier"),
     chunk_strategy: str = Form("legal_structural", description="Chunking strategy: 'legal_structural' or 'recursive'"),
-    current_user: CurrentUserDep = None,
-    db: DatabaseDep = None,
-    service: DocumentServiceDep = None,
 ):
     file_bytes = await file.read()
     file_name = file.filename or "unknown_document.pdf"
@@ -73,7 +73,7 @@ async def upload_document(
         file_name=file_name,
         title=doc_title,
         category_id=category_id,
-        created_by_id=current_user.id if current_user else None,
+        created_by_id=admin_user.id,
         chunk_strategy=chunk_strategy,
         run_in_background=True,
     )
