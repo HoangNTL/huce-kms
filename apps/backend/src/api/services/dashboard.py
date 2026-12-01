@@ -92,12 +92,51 @@ class DashboardStatsCache:
         self._expires_at = 0.0
 
 
+class DashboardHealthCache:
+    """Per-process single-flight short-TTL cache (<= 5s) for infrastructure health probes.
+
+    Prevents repeated dashboard refreshes from piling up blocked worker threads while
+    keeping health fresher than the 15s stats TTL cache.
+    """
+
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._lock = asyncio.Lock()
+        self._statuses: list[ServiceStatus] | None = None
+        self._expires_at: float = 0.0
+
+    async def get_or_probe(
+        self,
+        ttl_seconds: float,
+        probe: Callable[[], asyncio.Future[list[ServiceStatus]] | object],
+    ) -> list[ServiceStatus]:
+        now = self._clock()
+        if ttl_seconds > 0 and self._statuses is not None and now < self._expires_at:
+            return list(self._statuses)
+
+        async with self._lock:
+            now = self._clock()
+            if ttl_seconds > 0 and self._statuses is not None and now < self._expires_at:
+                return list(self._statuses)
+            statuses = await probe()  # type: ignore[misc]
+            if ttl_seconds > 0:
+                self._statuses = list(statuses)
+                self._expires_at = self._clock() + ttl_seconds
+            return list(statuses)
+
+    def clear(self) -> None:
+        self._statuses = None
+        self._expires_at = 0.0
+
+
 _global_stats_cache = DashboardStatsCache()
+_global_health_cache = DashboardHealthCache()
 
 
 def clear_dashboard_stats_cache() -> None:
-    """Clear the process-wide dashboard stats cache (intended for tests)."""
+    """Clear process-wide dashboard stats and health caches (intended for tests)."""
     _global_stats_cache.clear()
+    _global_health_cache.clear()
 
 
 def compute_vn_date_windows(now_utc: datetime | None = None) -> tuple[date, date, datetime, datetime, datetime]:
@@ -165,8 +204,10 @@ class DashboardService:
         review_queue_manager: ReviewQueueManager | None = None,
         tracker: CooldownTracker = cooldown_tracker,
         stats_cache: DashboardStatsCache | None = None,
+        health_cache: DashboardHealthCache | None = None,
         health_timeout_seconds: float | None = None,
         stats_cache_ttl_seconds: float | None = None,
+        health_cache_ttl_seconds: float | None = None,
         now_provider: Callable[[], datetime] | None = None,
     ) -> None:
         self.repo = repo
@@ -175,6 +216,7 @@ class DashboardService:
         self.review_queue_manager = review_queue_manager or ReviewQueueManager()
         self.tracker = tracker
         self.stats_cache = stats_cache if stats_cache is not None else _global_stats_cache
+        self.health_cache = health_cache if health_cache is not None else _global_health_cache
         self.health_timeout = (
             health_timeout_seconds
             if health_timeout_seconds is not None
@@ -184,6 +226,11 @@ class DashboardService:
             stats_cache_ttl_seconds
             if stats_cache_ttl_seconds is not None
             else float(settings.DASHBOARD_STATS_CACHE_TTL_SECONDS)
+        )
+        self.health_cache_ttl = (
+            health_cache_ttl_seconds
+            if health_cache_ttl_seconds is not None
+            else min(5.0, float(settings.DASHBOARD_HEALTH_CACHE_TTL_SECONDS))
         )
         self._now_provider = now_provider or (lambda: datetime.now(UTC))
 
@@ -463,7 +510,10 @@ class DashboardService:
             self.stats_cache_ttl,
             self._compute_stats_snapshot,
         )
-        services = await self._collect_service_health(req_start)
+        services = await self.health_cache.get_or_probe(
+            self.health_cache_ttl,
+            lambda: self._collect_service_health(req_start),
+        )
 
         return DashboardStatsResponse(
             total_documents=snapshot.total_documents,

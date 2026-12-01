@@ -22,6 +22,7 @@ from api.schemas.dashboard import ServiceHealthStatus
 from api.services.ai.fallback.cooldown_tracker import CooldownTracker
 from api.services.crawler.registry.review_queue import ReviewQueueManager
 from api.services.dashboard import (
+    DashboardHealthCache,
     DashboardService,
     DashboardStatsCache,
     clear_dashboard_stats_cache,
@@ -354,3 +355,43 @@ async def test_dashboard_route_requires_admin(tmp_path: Path):
         assert data["document_status_breakdown"]["failed"] == 1
         assert len(data["questions_per_day_7d"]) == 7
         assert data["feedback"]["satisfaction_rate"] is None
+
+
+async def test_dashboard_health_single_flight_and_separate_ttl_from_stats(tmp_path: Path):
+    clock = FakeClock()
+    stats_cache = DashboardStatsCache(clock=clock)
+    health_cache = DashboardHealthCache(clock=clock)
+    repo = _make_mock_repo()
+
+    probe_calls = 0
+
+    def slow_minio_bucket_exists(name: str) -> bool:
+        nonlocal probe_calls
+        probe_calls += 1
+        time.sleep(0.03)
+        return True
+
+    storage = _make_mock_storage()
+    storage.client.bucket_exists.side_effect = slow_minio_bucket_exists
+
+    svc = DashboardService(
+        repo=repo,
+        vector_store=_make_mock_vector_store(),
+        storage_service=storage,
+        review_queue_manager=ReviewQueueManager(queue_dir=tmp_path),
+        stats_cache=stats_cache,
+        health_cache=health_cache,
+        stats_cache_ttl_seconds=15.0,
+        health_cache_ttl_seconds=5.0,
+    )
+
+    # 5 concurrent callers share ONE in-flight probe run (no worker-thread pileup)
+    await asyncio.gather(*(svc.get_dashboard_stats() for _ in range(5)))
+    assert probe_calls == 1
+    assert repo.get_document_aggregates.await_count == 1
+
+    # After 6s: health TTL (5s) expired -> re-probes; stats TTL (15s) still fresh -> NOT re-queried
+    clock.advance(6.0)
+    await svc.get_dashboard_stats()
+    assert probe_calls == 2
+    assert repo.get_document_aggregates.await_count == 1

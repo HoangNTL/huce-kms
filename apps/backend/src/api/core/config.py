@@ -115,6 +115,8 @@ class Settings(BaseSettings):
     MINIO_BUCKET_NAME: str = "huce-kms-documents"
     MINIO_URL_EXPIRY_SECONDS: int = 3600
     MINIO_PUBLIC_ENDPOINT: str | None = None
+    MINIO_CONNECT_TIMEOUT_SECONDS: float = 2.0
+    MINIO_READ_TIMEOUT_SECONDS: float = 5.0
 
     # Crawler Configuration
     CRAWLER_DATA_DIR: Path = BACKEND_DIR / "data" / "crawled"
@@ -156,8 +158,9 @@ class Settings(BaseSettings):
     RAG_MAX_CONCURRENT_STREAMS_USER: int = 4
     RAG_STREAM_SLOT_MAX_SECONDS: int = 300
 
-    # Dashboard Stats Cache & Health Probe Timeouts (per-process cache)
+    # Dashboard Stats Cache & Health Probe Timeouts (per-process caches)
     DASHBOARD_STATS_CACHE_TTL_SECONDS: float = 15.0
+    DASHBOARD_HEALTH_CACHE_TTL_SECONDS: float = 5.0
     DASHBOARD_HEALTH_TIMEOUT_SECONDS: float = 2.5
 
     @field_validator("DEBUG", mode="before")
