@@ -1,6 +1,8 @@
 """Hybrid semantic + lexical retriever with RRF fusion and governance/scope/chunk-type ranking."""
 
 import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass
 import logging
 import re
 from typing import Any
@@ -8,6 +10,7 @@ from uuid import UUID
 
 from api.core.config import settings
 from api.core.database import async_session_factory
+from api.core.providers import get_embedding_manager, get_vector_store
 from api.repositories.document_chunk import DocumentChunkRepository
 from api.schemas.rag import SearchResultItem
 from api.services.ai.managers.embedding_manager import EmbeddingManager
@@ -23,6 +26,84 @@ from api.services.rag.vector_store import QdrantVectorStore
 logger = logging.getLogger("huce_kms.rag.retriever")
 
 
+@dataclass(frozen=True)
+class RankingContext:
+    """Query signals and governance multipliers passed through the ranking rules pipeline."""
+
+    query: str
+    q_cohorts: set[str]
+    q_ays: set[str]
+    q_years: set[str]
+    wants_form: bool
+    wants_postgrad: bool
+    has_non_postgrad: bool
+    deprecated_factor: float
+    appendix_form_factor: float
+    preamble_factor: float
+    toc_factor: float
+    postgrad_factor: float
+
+
+RankingRule = Callable[[dict[str, Any], RankingContext], None]
+
+
+def apply_scope_rule(entry: dict[str, Any], ctx: RankingContext) -> None:
+    """Apply bounded RRF delta for matching or mismatched cohorts/academic years."""
+    scope_delta = HybridRetriever._compute_scope_rrf_delta(
+        entry["item"], ctx.q_cohorts, ctx.q_ays, ctx.q_years
+    )
+    entry["rrf"] += scope_delta
+    entry["scope_delta"] = scope_delta
+
+
+def apply_deprecated_rule(entry: dict[str, Any], ctx: RankingContext) -> None:
+    """Penalize deprecated regulations unless explicitly requested by the query."""
+    item: SearchResultItem = entry["item"]
+    meta = item.metadata if isinstance(item.metadata, dict) else {}
+    entry["deprecated_penalized"] = False
+    if bool(meta.get("is_deprecated")) and not HybridRetriever._query_requests_deprecated(ctx.query, item):
+        entry["rrf"] *= ctx.deprecated_factor
+        entry["deprecated_penalized"] = True
+        entry["penalties"].append(f"deprecated*{ctx.deprecated_factor}")
+
+
+def apply_chunk_type_rule(entry: dict[str, Any], ctx: RankingContext) -> None:
+    """Demote non-body structural chunks (toc, preamble, unrequested appendix_form)."""
+    item: SearchResultItem = entry["item"]
+    meta = item.metadata if isinstance(item.metadata, dict) else {}
+    ctype = meta.get("chunk_type")
+    if ctype == "toc":
+        entry["rrf"] *= ctx.toc_factor
+        entry["penalties"].append(f"toc*{ctx.toc_factor}")
+    elif ctype == "appendix_form" and not ctx.wants_form:
+        entry["rrf"] *= ctx.appendix_form_factor
+        entry["penalties"].append(f"appendix_form*{ctx.appendix_form_factor}")
+    elif ctype == "preamble":
+        entry["rrf"] *= ctx.preamble_factor
+        entry["penalties"].append(f"preamble*{ctx.preamble_factor}")
+
+
+def apply_postgrad_rule(entry: dict[str, Any], ctx: RankingContext) -> None:
+    """Gently demote Master's/PhD regulations on general queries when undergraduate candidates exist."""
+    if (
+        ctx.query
+        and not ctx.wants_postgrad
+        and ctx.has_non_postgrad
+        and HybridRetriever._is_postgrad_item(entry["item"])
+    ):
+        entry["rrf"] *= ctx.postgrad_factor
+        entry["penalties"].append(f"postgrad*{ctx.postgrad_factor}")
+
+
+# Ordered ranking pipeline applied sequentially after RRF fusion
+RANKING_RULES: tuple[RankingRule, ...] = (
+    apply_scope_rule,
+    apply_deprecated_rule,
+    apply_chunk_type_rule,
+    apply_postgrad_rule,
+)
+
+
 class HybridRetriever:
     """Executes dense Qdrant + lexical PostgreSQL search, RRF fusion, and language prioritization."""
 
@@ -33,8 +114,8 @@ class HybridRetriever:
         chunk_repo: DocumentChunkRepository | None = None,
         enable_hybrid: bool = True,
     ):
-        self.embedder = embedder or EmbeddingManager()
-        self.vector_store = vector_store or QdrantVectorStore()
+        self.embedder = embedder or get_embedding_manager()
+        self.vector_store = vector_store or get_vector_store()
         self.chunk_repo = chunk_repo
         self.enable_hybrid = enable_hybrid
 
@@ -226,49 +307,17 @@ class HybridRetriever:
             re.search(r"\b(?:tiến\s*sĩ|tien\s*si|thạc\s*sĩ|thac\s*si|sau\s*đại\s*học)\b", title_low)
         )
 
-    @classmethod
-    def fuse_hybrid_results(
-        cls,
+    @staticmethod
+    def _build_rrf_entries(
         dense_items: list[SearchResultItem],
         lexical_rows: list[dict[str, Any]],
-        query: str = "",
-        rrf_k: int = 60,
-        dense_weight: float = 1.0,
-        lexical_weight: float = 0.85,
-        min_lexical_score: float = 0.08,
-        deprecated_factor: float | None = None,
-        appendix_form_factor: float | None = None,
-        preamble_factor: float | None = None,
-        toc_factor: float | None = None,
-        postgrad_factor: float | None = None,
-    ) -> list[SearchResultItem]:
-        """Fuse Qdrant dense results and PostgreSQL lexical matches using Reciprocal Rank Fusion (RRF)."""
-        q_scope = extract_scope_metadata(query) if query else {}
-        q_cohorts = set(q_scope.get("cohorts") or [])
-        q_ays = set(q_scope.get("academic_years") or [])
-        q_years = set(q_scope.get("years") or [])
-        dep_mult = settings.DEPRECATED_RRF_FACTOR if deprecated_factor is None else deprecated_factor
-        form_mult = settings.APPENDIX_FORM_RRF_FACTOR if appendix_form_factor is None else appendix_form_factor
-        preamble_mult = settings.PREAMBLE_RRF_FACTOR if preamble_factor is None else preamble_factor
-        toc_mult = settings.TOC_RRF_FACTOR if toc_factor is None else toc_factor
-        postgrad_mult = settings.POSTGRAD_RRF_FACTOR if postgrad_factor is None else postgrad_factor
-        wants_form = cls._query_requests_form(query)
-        wants_postgrad = cls._query_requests_postgrad(query)
-
-        has_special_types = any(
-            (
-                isinstance(it.metadata, dict)
-                and (
-                    it.metadata.get("is_deprecated")
-                    or it.metadata.get("chunk_type") in ("appendix_form", "toc", "preamble")
-                )
-            )
-            or (bool(query) and not wants_postgrad and cls._is_postgrad_item(it))
-            for it in dense_items
-        )
-        if not lexical_rows and not (q_cohorts or q_ays or q_years) and not has_special_types:
-            return dense_items
-
+        *,
+        rrf_k: int,
+        dense_weight: float,
+        lexical_weight: float,
+        min_lexical_score: float,
+    ) -> dict[str, dict[str, Any]]:
+        """Merge dense and lexical candidates into RRF-scored entries."""
         entries: dict[str, dict[str, Any]] = {}
 
         for rank, item in enumerate(dense_items, start=1):
@@ -281,6 +330,9 @@ class HybridRetriever:
                 "lexical_rank": None,
                 "exact_match": False,
                 "source": "dense",
+                "scope_delta": 0.0,
+                "deprecated_penalized": False,
+                "penalties": [],
             }
 
         for rank, row in enumerate(lexical_rows, start=1):
@@ -346,42 +398,80 @@ class HybridRetriever:
                 "lexical_rank": rank,
                 "exact_match": exact_match,
                 "source": "lexical",
+                "scope_delta": 0.0,
+                "deprecated_penalized": False,
+                "penalties": [],
             }
 
-        has_non_postgrad = any(not cls._is_postgrad_item(e["item"]) for e in entries.values())
+        return entries
+
+    @classmethod
+    def fuse_hybrid_results(
+        cls,
+        dense_items: list[SearchResultItem],
+        lexical_rows: list[dict[str, Any]],
+        query: str = "",
+        rrf_k: int = 60,
+        dense_weight: float = 1.0,
+        lexical_weight: float = 0.85,
+        min_lexical_score: float = 0.08,
+        deprecated_factor: float | None = None,
+        appendix_form_factor: float | None = None,
+        preamble_factor: float | None = None,
+        toc_factor: float | None = None,
+        postgrad_factor: float | None = None,
+    ) -> list[SearchResultItem]:
+        """Fuse dense + lexical candidates via RRF and apply RANKING_RULES sequentially."""
+        q_scope = extract_scope_metadata(query) if query else {}
+        q_cohorts = set(q_scope.get("cohorts") or [])
+        q_ays = set(q_scope.get("academic_years") or [])
+        q_years = set(q_scope.get("years") or [])
+        dep_mult = settings.DEPRECATED_RRF_FACTOR if deprecated_factor is None else deprecated_factor
+        wants_form = cls._query_requests_form(query)
+        wants_postgrad = cls._query_requests_postgrad(query)
+
+        has_special_types = any(
+            (
+                isinstance(it.metadata, dict)
+                and (
+                    it.metadata.get("is_deprecated")
+                    or it.metadata.get("chunk_type") in ("appendix_form", "toc", "preamble")
+                )
+            )
+            or (bool(query) and not wants_postgrad and cls._is_postgrad_item(it))
+            for it in dense_items
+        )
+        if not lexical_rows and not (q_cohorts or q_ays or q_years) and not has_special_types:
+            return dense_items
+
+        entries = cls._build_rrf_entries(
+            dense_items,
+            lexical_rows,
+            rrf_k=rrf_k,
+            dense_weight=dense_weight,
+            lexical_weight=lexical_weight,
+            min_lexical_score=min_lexical_score,
+        )
+        ctx = RankingContext(
+            query=query,
+            q_cohorts=q_cohorts,
+            q_ays=q_ays,
+            q_years=q_years,
+            wants_form=wants_form,
+            wants_postgrad=wants_postgrad,
+            has_non_postgrad=any(not cls._is_postgrad_item(e["item"]) for e in entries.values()),
+            deprecated_factor=dep_mult,
+            appendix_form_factor=(
+                settings.APPENDIX_FORM_RRF_FACTOR if appendix_form_factor is None else appendix_form_factor
+            ),
+            preamble_factor=settings.PREAMBLE_RRF_FACTOR if preamble_factor is None else preamble_factor,
+            toc_factor=settings.TOC_RRF_FACTOR if toc_factor is None else toc_factor,
+            postgrad_factor=settings.POSTGRAD_RRF_FACTOR if postgrad_factor is None else postgrad_factor,
+        )
 
         for entry in entries.values():
-            item = entry["item"]
-            scope_delta = cls._compute_scope_rrf_delta(item, q_cohorts, q_ays, q_years)
-            entry["rrf"] += scope_delta
-            entry["scope_delta"] = scope_delta
-            penalties: list[str] = []
-
-            meta = item.metadata if isinstance(item.metadata, dict) else {}
-            is_dep = bool(meta.get("is_deprecated"))
-            ctype = meta.get("chunk_type")
-
-            entry["deprecated_penalized"] = False
-            if is_dep and not cls._query_requests_deprecated(query, item):
-                entry["rrf"] *= dep_mult
-                entry["deprecated_penalized"] = True
-                penalties.append(f"deprecated*{dep_mult}")
-
-            if ctype == "toc":
-                entry["rrf"] *= toc_mult
-                penalties.append(f"toc*{toc_mult}")
-            elif ctype == "appendix_form" and not wants_form:
-                entry["rrf"] *= form_mult
-                penalties.append(f"appendix_form*{form_mult}")
-            elif ctype == "preamble":
-                entry["rrf"] *= preamble_mult
-                penalties.append(f"preamble*{preamble_mult}")
-
-            if query and not wants_postgrad and has_non_postgrad and cls._is_postgrad_item(item):
-                entry["rrf"] *= postgrad_mult
-                penalties.append(f"postgrad*{postgrad_mult}")
-
-            entry["penalties"] = penalties
+            for rule in RANKING_RULES:
+                rule(entry, ctx)
 
         ranked = sorted(entries.values(), key=lambda e: e["rrf"], reverse=True)
         fused: list[SearchResultItem] = []

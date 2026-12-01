@@ -76,8 +76,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # 2. Shutdown phase
     app.state.is_healthy = False
     try:
-        from api.v1.routes.rag import get_vector_store
-        await get_vector_store().close()
+        from api.core.providers import close_providers
+        await close_providers()
     except Exception:
         pass
     await engine.dispose()

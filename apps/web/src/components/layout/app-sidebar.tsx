@@ -18,11 +18,7 @@ import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/sonner"
 import { useSidebarStore } from "@/stores/use-sidebar-store"
 import { useAuthStore } from "@/stores/use-auth-store"
-import {
-  CONVERSATIONS_UPDATED_EVENT,
-  chatService,
-  type Conversation,
-} from "@/features/chat"
+import { useChatStore } from "@/stores/use-chat-store"
 import { ROUTES } from "@/constants/routes"
 import { cn } from "@/lib/utils"
 
@@ -63,42 +59,25 @@ export function AppSidebar() {
   const isAdminContext = pathname.startsWith("/admin")
   const isCollapsed = isAdminContext ? isAdminCollapsed : isUserCollapsed
 
-  const [rawThreads, setRawThreads] = React.useState<Conversation[]>([])
-  const threads = !isAdminContext && isAuthenticated ? rawThreads : []
+  const conversations = useChatStore((s) => s.conversations)
+  const fetchConversations = useChatStore((s) => s.fetchConversations)
+  const deleteConversation = useChatStore((s) => s.deleteConversation)
+  const threads = !isAdminContext && isAuthenticated ? conversations : []
 
+  // Fetch once on mount / after login (never refetches on every URL change)
   React.useEffect(() => {
     if (isAdminContext || !isAuthenticated) return
-    let cancelled = false
-
-    const fetchThreads = () => {
-      chatService
-        .getConversations(20)
-        .then((items) => {
-          if (!cancelled) {
-            setRawThreads(Array.isArray(items) ? items : [])
-          }
-        })
-        .catch(() => {
-          // Keep existing list on transient error
-        })
-    }
-
-    fetchThreads()
-    window.addEventListener(CONVERSATIONS_UPDATED_EVENT, fetchThreads)
-    return () => {
-      cancelled = true
-      window.removeEventListener(CONVERSATIONS_UPDATED_EVENT, fetchThreads)
-    }
-  }, [isAdminContext, isAuthenticated, pathname])
+    void fetchConversations()
+  }, [isAdminContext, isAuthenticated, fetchConversations])
 
   const handleDeleteThread = async (e: React.MouseEvent, threadId: string) => {
     e.preventDefault()
     e.stopPropagation()
+    const isViewingDeleted = pathname === ROUTES.USER.CHAT_DETAIL(threadId)
     try {
-      await chatService.deleteConversation(threadId)
-      setRawThreads((prev) => prev.filter((t) => t.id !== threadId))
+      await deleteConversation(threadId)
       toast.success("Đã xóa đoạn chat")
-      if (pathname === ROUTES.USER.CHAT_DETAIL(threadId)) {
+      if (isViewingDeleted) {
         router.push(ROUTES.USER.CHAT)
       }
     } catch {

@@ -8,6 +8,11 @@ from uuid import UUID
 from api.core.config import settings
 from api.core.database import async_session_factory
 from api.core.exceptions import BadRequestException
+from api.core.providers import (
+    get_embedding_manager,
+    get_generation_manager,
+    get_vector_store,
+)
 from api.repositories.chat import ChatConversationRepository, ChatMessageRepository
 from api.repositories.document_chunk import DocumentChunkRepository
 from api.services.chat import ChatService
@@ -73,9 +78,9 @@ class RAGService:
         retriever: HybridRetriever | None = None,
         enable_adjacent_expansion: bool | None = None,
     ):
-        self.embedder = embedder or EmbeddingManager()
-        self.vector_store = vector_store or QdrantVectorStore()
-        self.generation_manager = generation_manager or GenerationManager()
+        self.embedder = embedder or get_embedding_manager()
+        self.vector_store = vector_store or get_vector_store()
+        self.generation_manager = generation_manager or get_generation_manager()
         self.llm_model = llm_model
         self.chunk_repo = chunk_repo
         self.enable_hybrid = enable_hybrid

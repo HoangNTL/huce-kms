@@ -1,10 +1,12 @@
 import time
-from fastapi import APIRouter, status
+from typing import Annotated
+from fastapi import APIRouter, Depends, status
 from sqlalchemy import func, select
 
 from api.constants.enums import DocumentStatus
 from api.core.config import settings
 from api.core.dependencies import AdminUserDep, DatabaseDep
+from api.core.providers import get_vector_store
 from api.models.category import Category
 from api.models.document import Document
 from api.models.document_chunk import DocumentChunk
@@ -25,6 +27,7 @@ router = APIRouter()
 async def get_dashboard_stats(
     db: DatabaseDep,
     admin: AdminUserDep,
+    qdrant_store: Annotated[QdrantVectorStore, Depends(get_vector_store)],
 ) -> BaseResponse[DashboardStatsResponse]:
     req_start = time.perf_counter()
 
@@ -88,7 +91,6 @@ async def get_dashboard_stats(
     # Check Qdrant Vector DB status
     try:
         qdrant_start = time.perf_counter()
-        qdrant_store = QdrantVectorStore()
         client = qdrant_store.get_client()
         await client.get_collections()
         qdrant_latency = (time.perf_counter() - qdrant_start) * 1000

@@ -20,7 +20,7 @@ from api.services.crawler.ingestion.adapter import CrawlIngestionAdapter
 from api.services.crawler.service import CrawlerService
 from api.services.document import DocumentService
 from api.services.rag.vector_store import QdrantVectorStore
-from api.v1.routes.rag import get_embedding_manager, get_vector_store
+from api.core.providers import get_embedding_manager, get_vector_store
 
 router = APIRouter()
 

@@ -4,6 +4,7 @@ import type { AuthTokens } from "@/features/auth/types"
 import { authService } from "@/features/auth/services/auth-service"
 import { tokenStorage } from "@/lib/token-storage"
 import { registerAuthCallbacks, silentRefreshToken } from "@/lib/api-client"
+import { useChatStore } from "./use-chat-store"
 
 interface AuthState {
   user: UserProfile | null
@@ -52,6 +53,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   clearAuth: () => {
     tokenStorage.clear()
+    useChatStore.getState().reset()
     if (typeof window !== "undefined") {
       try {
         const keysToRemove: string[] = []

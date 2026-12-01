@@ -2,7 +2,8 @@
 
 import * as React from "react"
 import { useRouter } from "next/navigation"
-import { ChatComposer, chatService, notifyConversationsUpdated } from "@/features/chat"
+import { ChatComposer, chatService } from "@/features/chat"
+import { useChatStore } from "@/stores/use-chat-store"
 import { ROUTES } from "@/constants/routes"
 
 const suggestionPrompts = [
@@ -35,13 +36,21 @@ export default function NewChatPage() {
           const conv = await chatService.createConversation()
           if (conv?.id) {
             targetId = conv.id
-            notifyConversationsUpdated()
+            useChatStore.getState().upsertConversation({
+              id: conv.id,
+              title: conv.title,
+              created_at: conv.created_at,
+              updated_at: conv.updated_at,
+            })
           }
         } catch {
           // Fallback to local thread ID if unauthenticated or offline
         }
         try {
-          sessionStorage.setItem("huce_pending_query", trimmed)
+          sessionStorage.setItem(
+            "huce_pending_query",
+            JSON.stringify({ threadId: targetId, query: trimmed })
+          )
         } catch {
           // Ignore storage error
         }

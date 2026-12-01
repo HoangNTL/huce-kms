@@ -166,26 +166,23 @@ async def run_background_crawl_session(
             session_dir = Path(settings.CRAWLER_DATA_DIR) / "sessions" / session_id
             if session_dir.exists():
                 try:
+                    from api.core.providers import get_embedding_manager, get_vector_store
                     from api.repositories.category import CategoryRepository
                     from api.repositories.document import DocumentRepository
                     from api.repositories.document_chunk import DocumentChunkRepository
-                    from api.services.ai.managers.embedding_manager import EmbeddingManager
                     from api.services.crawler.ingestion.adapter import CrawlIngestionAdapter
                     from api.services.document import DocumentService
-                    from api.services.rag.vector_store import QdrantVectorStore
 
                     async with async_session_factory() as ingest_db:
                         doc_repo = DocumentRepository(ingest_db)
                         chunk_repo = DocumentChunkRepository(ingest_db)
                         cat_repo = CategoryRepository(ingest_db)
-                        vector_store = QdrantVectorStore()
-                        embedder = EmbeddingManager()
                         doc_service = DocumentService(
                             document_repo=doc_repo,
                             chunk_repo=chunk_repo,
                             category_repo=cat_repo,
-                            embedder=embedder,
-                            vector_store=vector_store,
+                            embedder=get_embedding_manager(),
+                            vector_store=get_vector_store(),
                         )
                         adapter = CrawlIngestionAdapter(
                             document_service=doc_service,

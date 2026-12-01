@@ -17,16 +17,21 @@ import {
 import { BrandLogo } from "@/components/layout/brand-logo"
 import { UserDropdownMenu } from "@/components/layout/user-dropdown-menu"
 import { useSidebarStore } from "@/stores/use-sidebar-store"
+import { useChatStore } from "@/stores/use-chat-store"
 import { ROUTES } from "@/constants/routes"
 
 export function AppHeader() {
   const pathname = usePathname()
   const { isUserCollapsed, isAdminCollapsed, toggleUserSidebar, toggleAdminSidebar } =
     useSidebarStore()
+  const conversations = useChatStore((s) => s.conversations)
 
   const isAdminContext = pathname.startsWith("/admin")
   const isCollapsed = isAdminContext ? isAdminCollapsed : isUserCollapsed
   const toggle = isAdminContext ? toggleAdminSidebar : toggleUserSidebar
+  const activeChatTitle = !isAdminContext
+    ? conversations.find((c) => pathname === ROUTES.USER.CHAT_DETAIL(c.id))?.title
+    : undefined
 
   const getBreadcrumb = () => {
     if (pathname.includes("/admin/users")) return "Người dùng"
@@ -109,6 +114,18 @@ export function AppHeader() {
           </>
         )}
       </div>
+
+      {/* Center: Active chat conversation title (Claude/ChatGPT style) */}
+      {activeChatTitle && (
+        <div className="mx-4 hidden min-w-0 flex-1 justify-center md:flex">
+          <span
+            title={activeChatTitle}
+            className="max-w-xl truncate text-xs font-medium text-heading"
+          >
+            {activeChatTitle}
+          </span>
+        </div>
+      )}
 
       {/* Right: User Identity & Account Menu */}
       <div className="flex items-center gap-3">

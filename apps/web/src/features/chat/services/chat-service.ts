@@ -1,14 +1,6 @@
 import { apiClient } from "@/lib/api-client"
 import type { ChatMessage, Conversation } from "../types"
 
-export const CONVERSATIONS_UPDATED_EVENT = "huce-conversations-updated"
-
-export function notifyConversationsUpdated() {
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(new Event(CONVERSATIONS_UPDATED_EVENT))
-  }
-}
-
 export const chatService = {
   async getConversations(limit = 20): Promise<Conversation[]> {
     return apiClient.get<Conversation[]>("/chat/conversations", { params: { limit } })

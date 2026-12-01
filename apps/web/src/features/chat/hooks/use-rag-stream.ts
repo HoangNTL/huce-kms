@@ -3,10 +3,11 @@
 import * as React from "react"
 import type { ChatMessage, Citation } from "../types"
 import { useAuthStore } from "@/stores/use-auth-store"
+import { useChatStore } from "@/stores/use-chat-store"
 import { toast } from "@/components/ui/sonner"
 import { API_BASE_URL } from "@/config/env"
 import { silentRefreshToken } from "@/lib/api-client"
-import { chatService, notifyConversationsUpdated } from "../services/chat-service"
+import { chatService } from "../services/chat-service"
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -21,7 +22,6 @@ function formatDisplayTime(isoOrTime?: string): string {
 
 export function useRAGStream(threadId: string) {
   const isPersistedThread = UUID_RE.test(threadId)
-  const [title, setTitle] = React.useState<string>("Hỏi đáp quy chế, tài liệu")
   const [messages, setMessages] = React.useState<ChatMessage[]>(() => {
     if (isPersistedThread || typeof window === "undefined") return []
     try {
@@ -40,6 +40,18 @@ export function useRAGStream(threadId: string) {
   )
   const [isLoading, setIsLoading] = React.useState(false)
   const isLoadingHistory = isPersistedThread && loadedThreadId !== threadId
+  const abortControllerRef = React.useRef<AbortController | null>(null)
+  const isMountedRef = React.useRef(true)
+
+  // Abort any in-flight SSE stream on unmount so a previous thread cannot update state/store
+  React.useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+      abortControllerRef.current?.abort()
+      abortControllerRef.current = null
+    }
+  }, [])
 
   // Load existing conversation from PostgreSQL for persisted UUID threads
   React.useEffect(() => {
@@ -50,7 +62,12 @@ export function useRAGStream(threadId: string) {
       .getConversation(threadId)
       .then((conv) => {
         if (cancelled) return
-        if (conv.title) setTitle(conv.title)
+        useChatStore.getState().upsertConversation({
+          id: conv.id,
+          title: conv.title,
+          created_at: conv.created_at,
+          updated_at: conv.updated_at,
+        })
         const loaded: ChatMessage[] = (conv.messages || []).map((m) => ({
           id: m.id,
           role: m.role,
@@ -140,25 +157,34 @@ export function useRAGStream(threadId: string) {
         history: recentHistory,
       })
 
+      abortControllerRef.current?.abort()
+      const controller = new AbortController()
+      abortControllerRef.current = controller
+
       try {
         let response = await fetch(streamEndpoint, {
           method: "POST",
           credentials: "include",
           headers: buildHeaders(activeToken),
           body: reqBody,
+          signal: controller.signal,
         })
 
         if (response.status === 401) {
           const renewedToken = await silentRefreshToken()
+          if (controller.signal.aborted || !isMountedRef.current) return
           if (renewedToken) {
             response = await fetch(streamEndpoint, {
               method: "POST",
               credentials: "include",
               headers: buildHeaders(renewedToken),
               body: reqBody,
+              signal: controller.signal,
             })
           }
         }
+
+        if (controller.signal.aborted || !isMountedRef.current) return
 
         if (!response.ok) {
           const errData = await response.json().catch(() => ({}))
@@ -178,14 +204,19 @@ export function useRAGStream(threadId: string) {
         let buffer = ""
 
         while (true) {
+          if (controller.signal.aborted || !isMountedRef.current) {
+            await reader.cancel().catch(() => {})
+            return
+          }
           const { done, value } = await reader.read()
-          if (done) break
+          if (done || controller.signal.aborted || !isMountedRef.current) break
 
           buffer += decoder.decode(value, { stream: true })
           const lines = buffer.split("\n\n")
           buffer = lines.pop() || ""
 
           for (const line of lines) {
+            if (controller.signal.aborted || !isMountedRef.current) return
             const trimmedLine = line.trim()
             if (!trimmedLine.startsWith("data:")) continue
 
@@ -211,8 +242,17 @@ export function useRAGStream(threadId: string) {
               } else if (parsed.type === "saved") {
                 if (parsed.user_message_id) savedUserId = parsed.user_message_id
                 if (parsed.assistant_message_id) savedAssistantId = parsed.assistant_message_id
-                if (parsed.title) setTitle(parsed.title)
-                notifyConversationsUpdated()
+                const savedConvId = parsed.conversation_id || threadId
+                const nowIso = new Date().toISOString()
+                const existing = useChatStore
+                  .getState()
+                  .conversations.find((c) => c.id === savedConvId)
+                useChatStore.getState().upsertConversation({
+                  id: savedConvId,
+                  title: parsed.title || existing?.title || "Đoạn chat mới",
+                  created_at: existing?.created_at || nowIso,
+                  updated_at: nowIso,
+                })
               } else if (parsed.type === "error") {
                 toast.error("Lỗi tạo câu trả lời", {
                   description: parsed.message,
@@ -223,6 +263,8 @@ export function useRAGStream(threadId: string) {
             }
           }
         }
+
+        if (controller.signal.aborted || !isMountedRef.current) return
 
         setMessages((prev) => {
           const finalized = prev.map((m) => {
@@ -245,6 +287,13 @@ export function useRAGStream(threadId: string) {
           return finalized
         })
       } catch (err) {
+        if (
+          controller.signal.aborted ||
+          !isMountedRef.current ||
+          (err instanceof DOMException && err.name === "AbortError")
+        ) {
+          return
+        }
         console.error("RAG stream error:", err)
         const errorMessage = err instanceof Error ? err.message : "Lỗi kết nối máy chủ AI"
         toast.error("Không thể hoàn thành câu trả lời", {
@@ -263,7 +312,12 @@ export function useRAGStream(threadId: string) {
           return finalized
         })
       } finally {
-        setIsLoading(false)
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null
+        }
+        if (isMountedRef.current) {
+          setIsLoading(false)
+        }
       }
     },
     [messages, isLoading, isPersistedThread, threadId, saveLegacyLocal]
@@ -285,11 +339,9 @@ export function useRAGStream(threadId: string) {
   )
 
   return {
-    title,
     messages,
     isLoading,
     isLoadingHistory,
-    isPersistedThread,
     sendMessage,
     submitFeedback,
   }

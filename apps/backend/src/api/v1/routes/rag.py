@@ -1,9 +1,13 @@
-from functools import lru_cache
 from typing import Annotated
 from fastapi import APIRouter, Depends, status
 from fastapi.responses import StreamingResponse
 
 from api.core.dependencies import OptionalCurrentUserDep
+from api.core.providers import (
+    get_embedding_manager,
+    get_generation_manager,
+    get_vector_store,
+)
 from api.schemas.common import BaseResponse
 from api.schemas.rag import (
     RAGQueryRequest,
@@ -17,21 +21,6 @@ from api.services.rag.service import RAGService
 from api.services.rag.vector_store import QdrantVectorStore
 
 router = APIRouter()
-
-
-@lru_cache(maxsize=1)
-def get_generation_manager() -> GenerationManager:
-    return GenerationManager()
-
-
-@lru_cache(maxsize=1)
-def get_embedding_manager() -> EmbeddingManager:
-    return EmbeddingManager()
-
-
-@lru_cache(maxsize=1)
-def get_vector_store() -> QdrantVectorStore:
-    return QdrantVectorStore()
 
 
 def get_rag_service(

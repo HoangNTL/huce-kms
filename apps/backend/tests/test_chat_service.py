@@ -1,10 +1,11 @@
+import time
 import unittest
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 from api.core.exceptions import BadRequestException, EntityNotFoundException
 from api.models.chat import ChatConversation, ChatMessage
-from api.services.chat import ChatService, DEFAULT_CONVERSATION_TITLE
+from api.services.chat import ChatService, DEFAULT_CONVERSATION_TITLE, _TITLE_PREFIX_RE
 
 
 class TestChatService(unittest.IsolatedAsyncioTestCase):
@@ -34,7 +35,7 @@ class TestChatService(unittest.IsolatedAsyncioTestCase):
             citations=[{"title": "QĐ 1061", "page_number": 4}],
         )
 
-        self.assertEqual(updated_conv.title, "Tiêu chuẩn xét học bổng khuyến khích học tập gồm những điều kiện gì?")
+        self.assertEqual(updated_conv.title, "Tiêu chuẩn xét học bổng khuyến khích học tập")
         self.assertEqual(user_msg.role, "user")
         self.assertEqual(ai_msg.role, "assistant")
         self.assertEqual(len(ai_msg.citations or []), 1)
@@ -47,7 +48,83 @@ class TestChatService(unittest.IsolatedAsyncioTestCase):
             user_content="Thế còn sinh viên năm nhất kỳ 1?",
             assistant_content="Tính theo tín chỉ tối đa mở...",
         )
-        self.assertEqual(conv.title, "Tiêu chuẩn xét học bổng khuyến khích học tập gồm những điều kiện gì?")
+        self.assertEqual(conv.title, "Tiêu chuẩn xét học bổng khuyến khích học tập")
+
+        # Long query trims at word boundary, never mid-word
+        long_title = ChatService.build_title_from_query(
+            "Cho em hỏi thời gian và quy trình nộp đồ án tốt nghiệp khóa mới nhất được quy định thế nào?"
+        )
+        self.assertFalse(long_title.endswith(" t…"))
+        self.assertLessEqual(len(long_title), 57)
+
+    def test_build_title_from_query_prefix_stripping_cases(self):
+        cases = [
+            (
+                "stacked_greeting_and_filler_1",
+                "Xin chào, cho tôi hỏi về học bổng KKHT gồm những điều kiện gì?",
+                "Học bổng KKHT",
+            ),
+            (
+                "stacked_greeting_and_filler_2",
+                "Xin chào, cho em hỏi điều kiện tốt nghiệp?",
+                "Điều kiện tốt nghiệp",
+            ),
+            (
+                "stacked_greeting_and_want_to_ask",
+                "Chào bạn, mình muốn hỏi về học phí K68?",
+                "Học phí K68",
+            ),
+            (
+                "stacked_ad_oi_and_filler",
+                "Ad ơi, cho hỏi về quy chế đào tạo tín chỉ?",
+                "Quy chế đào tạo tín chỉ",
+            ),
+            (
+                "greeting_only_fallback",
+                "Xin chào",
+                "Xin chào",
+            ),
+            (
+                "greeting_only_with_punct_fallback",
+                "Chào bạn!",
+                "Chào bạn",
+            ),
+            (
+                "no_prefix_unchanged",
+                "Quy chế đánh giá điểm rèn luyện sinh viên",
+                "Quy chế đánh giá điểm rèn luyện sinh viên",
+            ),
+            (
+                "uppercase_stacked_prefix",
+                "XIN CHÀO, CHO TÔI HỎI VỀ LỊCH THI HỌC KỲ 2?",
+                "LỊCH THI HỌC KỲ 2",
+            ),
+        ]
+        for label, raw_query, expected in cases:
+            with self.subTest(case=label):
+                self.assertEqual(ChatService.build_title_from_query(raw_query), expected)
+
+        # Very long input trims cleanly at word boundary without exceeding max_len + ellipsis
+        very_long = (
+            "Xin chào, cho tôi hỏi về quy trình đăng ký xét tốt nghiệp đại học chính quy "
+            "đối với sinh viên khóa K65 khoa Công nghệ thông tin tại trường Đại học Xây dựng Hà Nội"
+        )
+        long_result = ChatService.build_title_from_query(very_long, max_len=56)
+        self.assertTrue(long_result.endswith("…"))
+        self.assertLessEqual(len(long_result), 57)
+        self.assertTrue(long_result.startswith("Quy trình đăng ký"))
+
+    def test_title_prefix_regex_has_no_catastrophic_backtracking(self):
+        pathological_inputs = [
+            ("Xin chào, cho tôi hỏi về " * 2000) + "học phí K68",
+            ("Xin chào" + "," * 5000 + " ") + "học bổng",
+            ("chào bạn " * 3000) + "!!!",
+        ]
+        start = time.perf_counter()
+        for text in pathological_inputs:
+            _TITLE_PREFIX_RE.sub("", text)
+        elapsed = time.perf_counter() - start
+        self.assertLess(elapsed, 0.2, f"Regex took too long ({elapsed:.3f}s)")
 
     async def test_ownership_and_feedback_validation(self):
         owner_id = uuid4()

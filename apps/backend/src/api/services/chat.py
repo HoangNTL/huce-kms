@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import re
 from typing import Any
 from uuid import UUID
 
@@ -8,6 +9,32 @@ from api.repositories.chat import ChatConversationRepository, ChatMessageReposit
 from api.schemas.rag import ChatHistoryMessage
 
 DEFAULT_CONVERSATION_TITLE = "Đoạn chat mới"
+
+_TITLE_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"(?:"
+    r"xin\s+chào"
+    r"|chào\s+(?:bạn|ad|bot)"
+    r"|(?:ad|bạn)\s+ơi"
+    r"|cho\s+(?:tôi|em|mình)\s+hỏi"
+    r"|cho\s+hỏi"
+    r"|(?:tôi|em|mình)\s+muốn\s+hỏi"
+    r"|xin\s+hỏi"
+    r"|hỏi\s+về"
+    r"|về"
+    r")\b"
+    r"(?:[,:!?-]+\s*|\s+|$)"
+    r")+",
+    re.IGNORECASE,
+)
+_TITLE_SUFFIX_RE = re.compile(
+    r"\s*(?:được\s+quy\s+định\s+(?:như\s+)?thế\s+nào|"
+    r"gồm\s+(?:những|các)\s+(?:điều\s+kiện|bước|yêu\s+cầu|gì)\s*(?:gì|nào)?|"
+    r"có\s+(?:những\s+)?(?:điều\s+kiện|yêu\s+cầu)\s+(?:gì|nào)|"
+    r"diễn\s+ra\s+khi\s+nào|như\s+thế\s+nào|thế\s+nào|là\s+gì|là\s+bao\s+nhiêu|"
+    r"bao\s+nhiêu|ở\s+đâu|khi\s+nào|vậy\s*(?:ạ|ad)?|ạ|nhỉ|nhé)\s*[?.!…]*$",
+    re.IGNORECASE,
+)
 
 
 class ChatService:
@@ -22,11 +49,25 @@ class ChatService:
         self.message_repo = message_repo
 
     @staticmethod
-    def build_title_from_query(query: str) -> str:
+    def build_title_from_query(query: str, max_len: int = 56) -> str:
+        """Build a clean, concise title from the first question without mid-word truncation."""
         clean = " ".join((query or "").strip().split())
         if not clean:
             return DEFAULT_CONVERSATION_TITLE
-        return clean[:80] + ("…" if len(clean) > 80 else "")
+
+        # Strip conversational prefixes/question suffixes while keeping core topic intact
+        stripped = _TITLE_PREFIX_RE.sub("", clean).strip(" ,:-?")
+        stripped = _TITLE_SUFFIX_RE.sub("", stripped).strip(" ,:-?.!")
+        candidate = stripped if len(stripped) >= 8 else clean.rstrip("?.! ")
+
+        if candidate:
+            candidate = candidate[0].upper() + candidate[1:]
+
+        if len(candidate) <= max_len:
+            return candidate
+
+        cut = candidate[:max_len].rsplit(" ", 1)[0].rstrip(" ,:-")
+        return f"{cut or candidate[:max_len]}…"
 
     async def list_conversations(
         self,

@@ -22,7 +22,7 @@ from api.services.document import DocumentService
 from api.services.document_worker import schedule_document_indexing
 from api.services.rag.vector_store import QdrantVectorStore
 from api.services.storage import StorageService, get_storage_service
-from api.v1.routes.rag import get_embedding_manager, get_vector_store
+from api.core.providers import get_embedding_manager, get_vector_store
 
 router = APIRouter()
 
