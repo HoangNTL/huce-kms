@@ -106,28 +106,32 @@ class DashboardStatsResponse(BaseModel):
     indexed_documents: int = Field(default=0, description="Total active documents successfully indexed")
     services: list[ServiceStatus] = Field(default_factory=list, description="Platform infrastructure & AI health")
 
-    # Additive fields introduced in PR2
-    document_status_breakdown: DocumentStatusBreakdown = Field(
-        default_factory=DocumentStatusBreakdown,
-        description="Active document counts broken down by ingestion status",
+    # Additive fields introduced in PR2 (nullable on partial failure; check `errors`)
+    document_status_breakdown: DocumentStatusBreakdown | None = Field(
+        default=None,
+        description="Active document counts broken down by ingestion status (null if documents query failed)",
     )
-    documents_by_category: list[CategoryDocumentCount] = Field(
+    documents_by_category: list[CategoryDocumentCount] | None = Field(
+        default=None,
+        description="Active document distribution grouped by category (null if documents query failed)",
+    )
+    chat: ChatStats | None = Field(
+        default=None,
+        description="Chat conversation and user question counts (role='user' only; null if chat query failed)",
+    )
+    feedback: FeedbackStats | None = Field(
+        default=None,
+        description="Assistant feedback counts and satisfaction rate (assistant messages only; null if chat query failed)",
+    )
+    crawler: CrawlerStats | None = Field(
+        default=None,
+        description="Crawl session counts and file-based review queue pending count (null if crawler query failed)",
+    )
+    questions_per_day_7d: list[DailyQuestionCount] | None = Field(
+        default=None,
+        description="Zero-filled 7-day time series of user questions (role='user') in Asia/Ho_Chi_Minh (null if chat query failed)",
+    )
+    errors: list[str] = Field(
         default_factory=list,
-        description="Active document distribution grouped by category",
-    )
-    chat: ChatStats = Field(
-        default_factory=ChatStats,
-        description="Chat conversation and user question counts (role='user' only)",
-    )
-    feedback: FeedbackStats = Field(
-        default_factory=FeedbackStats,
-        description="Assistant feedback counts and satisfaction rate (assistant messages only)",
-    )
-    crawler: CrawlerStats = Field(
-        default_factory=CrawlerStats,
-        description="Crawl session counts and file-based review queue pending count",
-    )
-    questions_per_day_7d: list[DailyQuestionCount] = Field(
-        default_factory=list,
-        description="Zero-filled 7-day time series of user questions (role='user') in Asia/Ho_Chi_Minh",
+        description="Generic identifiers of stats sections that failed to load (e.g. 'documents', 'catalog', 'chat', 'crawler'); never contains raw exception text",
     )

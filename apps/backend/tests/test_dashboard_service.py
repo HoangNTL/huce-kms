@@ -395,3 +395,35 @@ async def test_dashboard_health_single_flight_and_separate_ttl_from_stats(tmp_pa
     await svc.get_dashboard_stats()
     assert probe_calls == 2
     assert repo.get_document_aggregates.await_count == 1
+
+
+async def test_dashboard_partial_failure_returns_other_groups_and_skips_cache(tmp_path: Path):
+    clock = FakeClock()
+    stats_cache = DashboardStatsCache(clock=clock)
+    repo = _make_mock_repo()
+    repo.get_chat_and_feedback_aggregates.side_effect = RuntimeError("secret_chat_sql_error")
+
+    svc = DashboardService(
+        repo=repo,
+        vector_store=_make_mock_vector_store(),
+        storage_service=_make_mock_storage(),
+        review_queue_manager=ReviewQueueManager(queue_dir=tmp_path),
+        stats_cache=stats_cache,
+        health_cache=DashboardHealthCache(clock=clock),
+        stats_cache_ttl_seconds=15.0,
+    )
+
+    stats = await svc.get_dashboard_stats()
+    assert stats.errors == ["chat"]
+    assert stats.chat is None
+    assert stats.feedback is None
+    assert stats.questions_per_day_7d is None
+    assert stats.total_documents == 10
+    assert stats.document_status_breakdown is not None
+    assert stats.crawler is not None
+    assert stats.crawler.recent_sessions_7d == 3
+    assert "secret_chat_sql_error" not in stats.model_dump_json()
+
+    # Partially failed result must NOT be cached -> next call immediately retries
+    await svc.get_dashboard_stats()
+    assert repo.get_chat_and_feedback_aggregates.await_count == 2

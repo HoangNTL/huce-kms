@@ -52,12 +52,13 @@ class _CachedStatsSnapshot:
     total_categories: int
     total_file_size_bytes: int
     indexed_documents: int
-    document_status_breakdown: DocumentStatusBreakdown
-    documents_by_category: list[CategoryDocumentCount]
-    chat: ChatStats
-    feedback: FeedbackStats
-    crawler: CrawlerStats
-    questions_per_day_7d: list[DailyQuestionCount]
+    document_status_breakdown: DocumentStatusBreakdown | None
+    documents_by_category: list[CategoryDocumentCount] | None
+    chat: ChatStats | None
+    feedback: FeedbackStats | None
+    crawler: CrawlerStats | None
+    questions_per_day_7d: list[DailyQuestionCount] | None
+    errors: list[str]
 
 
 class DashboardStatsCache:
@@ -83,8 +84,9 @@ class DashboardStatsCache:
             if self._snapshot is not None and now < self._expires_at:
                 return self._snapshot
             snapshot = await compute()  # type: ignore[misc]
-            self._snapshot = snapshot
-            self._expires_at = self._clock() + max(0.0, ttl_seconds)
+            if not snapshot.errors and ttl_seconds > 0:
+                self._snapshot = snapshot
+                self._expires_at = self._clock() + ttl_seconds
             return snapshot
 
     def clear(self) -> None:
@@ -234,84 +236,147 @@ class DashboardService:
         )
         self._now_provider = now_provider or (lambda: datetime.now(UTC))
 
+    async def _safe_rollback(self) -> None:
+        session = getattr(self.repo, "session", None)
+        rollback = getattr(session, "rollback", None)
+        if callable(rollback):
+            try:
+                await rollback()
+            except Exception:
+                logger.debug("Ignoring rollback error after partial dashboard query failure", exc_info=True)
+
     async def _compute_stats_snapshot(self) -> _CachedStatsSnapshot:
         start_date_vn, end_date_vn, today_start_utc, week_start_utc, end_utc = compute_vn_date_windows(
             self._now_provider()
         )
+        errors: list[str] = []
 
-        # Sequential DB queries on the same AsyncSession (asyncpg does not allow concurrent queries per connection)
-        doc_agg = await self.repo.get_document_aggregates()
-        by_category_rows = await self.repo.get_documents_by_category()
-        catalog_agg = await self.repo.get_user_and_catalog_counts()
-        chat_agg = await self.repo.get_chat_and_feedback_aggregates(
-            today_start_utc=today_start_utc,
-            week_start_utc=week_start_utc,
-            end_utc=end_utc,
-        )
-        daily_rows = await self.repo.get_daily_question_series(
-            start_date_local=start_date_vn,
-            end_date_local=end_date_vn,
-            week_start_utc=week_start_utc,
-            end_utc=end_utc,
-            timezone_name="Asia/Ho_Chi_Minh",
-        )
-        crawler_agg = await self.repo.get_crawler_session_aggregates(week_start_utc=week_start_utc)
-
-        # File-based review queue read off the event loop with timeout
+        # 1. Documents & category distribution
+        total_documents = 0
+        total_file_size_bytes = 0
+        indexed_documents = 0
+        doc_breakdown: DocumentStatusBreakdown | None = None
+        docs_by_category: list[CategoryDocumentCount] | None = None
         try:
-            review_queue_pending = await asyncio.wait_for(
-                asyncio.to_thread(_read_review_queue_pending_sync, self.review_queue_manager),
-                timeout=self.health_timeout,
-            )
-        except Exception:
-            logger.warning("Timed out or failed reading crawler review queue", exc_info=True)
-            review_queue_pending = None
-
-        sample_size = chat_agg.likes + chat_agg.dislikes
-        satisfaction_rate = round(chat_agg.likes / sample_size, 4) if sample_size > 0 else None
-
-        return _CachedStatsSnapshot(
-            total_documents=doc_agg.total_documents,
-            total_chunks=catalog_agg.total_chunks,
-            total_users=catalog_agg.total_users,
-            active_users=catalog_agg.active_users,
-            total_categories=catalog_agg.total_categories,
-            total_file_size_bytes=doc_agg.total_file_size_bytes,
-            indexed_documents=doc_agg.indexed,
-            document_status_breakdown=DocumentStatusBreakdown(
+            doc_agg = await self.repo.get_document_aggregates()
+            by_category_rows = await self.repo.get_documents_by_category()
+            total_documents = doc_agg.total_documents
+            total_file_size_bytes = doc_agg.total_file_size_bytes
+            indexed_documents = doc_agg.indexed
+            doc_breakdown = DocumentStatusBreakdown(
                 uploaded=doc_agg.uploaded,
                 pending=doc_agg.pending,
                 processing=doc_agg.processing,
                 indexed=doc_agg.indexed,
                 failed=doc_agg.failed,
-            ),
-            documents_by_category=[
+            )
+            docs_by_category = [
                 CategoryDocumentCount(
                     category_id=cat_id,
                     category_name=cat_name,
                     count=cnt,
                 )
                 for cat_id, cat_name, cnt in by_category_rows
-            ],
-            chat=ChatStats(
-                total_conversations=catalog_agg.total_conversations,
+            ]
+        except Exception:
+            logger.exception("Dashboard documents stats query failed")
+            await self._safe_rollback()
+            errors.append("documents")
+
+        # 2. Users, categories, chunks, and total conversations
+        total_users = 0
+        active_users = 0
+        total_categories = 0
+        total_chunks = 0
+        total_conversations = 0
+        try:
+            catalog_agg = await self.repo.get_user_and_catalog_counts()
+            total_users = catalog_agg.total_users
+            active_users = catalog_agg.active_users
+            total_categories = catalog_agg.total_categories
+            total_chunks = catalog_agg.total_chunks
+            total_conversations = catalog_agg.total_conversations
+        except Exception:
+            logger.exception("Dashboard catalog stats query failed")
+            await self._safe_rollback()
+            errors.append("catalog")
+
+        # 3. Chat usage, feedback, and 7-day question series
+        chat_stats: ChatStats | None = None
+        feedback_stats: FeedbackStats | None = None
+        questions_series: list[DailyQuestionCount] | None = None
+        try:
+            chat_agg = await self.repo.get_chat_and_feedback_aggregates(
+                today_start_utc=today_start_utc,
+                week_start_utc=week_start_utc,
+                end_utc=end_utc,
+            )
+            daily_rows = await self.repo.get_daily_question_series(
+                start_date_local=start_date_vn,
+                end_date_local=end_date_vn,
+                week_start_utc=week_start_utc,
+                end_utc=end_utc,
+                timezone_name="Asia/Ho_Chi_Minh",
+            )
+            sample_size = chat_agg.likes + chat_agg.dislikes
+            satisfaction_rate = round(chat_agg.likes / sample_size, 4) if sample_size > 0 else None
+            chat_stats = ChatStats(
+                total_conversations=total_conversations,
                 questions_today=chat_agg.questions_today,
                 questions_last_7_days=chat_agg.questions_last_7_days,
-            ),
-            feedback=FeedbackStats(
+            )
+            feedback_stats = FeedbackStats(
                 likes=chat_agg.likes,
                 dislikes=chat_agg.dislikes,
                 sample_size=sample_size,
                 satisfaction_rate=satisfaction_rate,
-            ),
-            crawler=CrawlerStats(
+            )
+            questions_series = _zero_fill_daily_series(daily_rows, start_date_vn, end_date_vn)
+        except Exception:
+            logger.exception("Dashboard chat/feedback stats query failed")
+            await self._safe_rollback()
+            errors.append("chat")
+
+        # 4. Crawler sessions & file-based review queue
+        crawler_stats: CrawlerStats | None = None
+        try:
+            crawler_agg = await self.repo.get_crawler_session_aggregates(week_start_utc=week_start_utc)
+            try:
+                review_queue_pending = await asyncio.wait_for(
+                    asyncio.to_thread(_read_review_queue_pending_sync, self.review_queue_manager),
+                    timeout=self.health_timeout,
+                )
+            except Exception:
+                logger.warning("Timed out or failed reading crawler review queue", exc_info=True)
+                review_queue_pending = None
+
+            crawler_stats = CrawlerStats(
                 recent_sessions_7d=crawler_agg.recent_sessions_7d,
                 in_progress_sessions=crawler_agg.in_progress_sessions,
                 failed_sessions=crawler_agg.failed_sessions,
                 interrupted_sessions=crawler_agg.interrupted_sessions,
                 review_queue_pending=review_queue_pending,
-            ),
-            questions_per_day_7d=_zero_fill_daily_series(daily_rows, start_date_vn, end_date_vn),
+            )
+        except Exception:
+            logger.exception("Dashboard crawler stats query failed")
+            await self._safe_rollback()
+            errors.append("crawler")
+
+        return _CachedStatsSnapshot(
+            total_documents=total_documents,
+            total_chunks=total_chunks,
+            total_users=total_users,
+            active_users=active_users,
+            total_categories=total_categories,
+            total_file_size_bytes=total_file_size_bytes,
+            indexed_documents=indexed_documents,
+            document_status_breakdown=doc_breakdown,
+            documents_by_category=docs_by_category,
+            chat=chat_stats,
+            feedback=feedback_stats,
+            crawler=crawler_stats,
+            questions_per_day_7d=questions_series,
+            errors=errors,
         )
 
     async def _probe_postgres(self) -> ServiceStatus:
@@ -530,4 +595,5 @@ class DashboardService:
             feedback=snapshot.feedback,
             crawler=snapshot.crawler,
             questions_per_day_7d=snapshot.questions_per_day_7d,
+            errors=list(snapshot.errors),
         )
