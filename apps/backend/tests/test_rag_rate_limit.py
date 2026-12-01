@@ -415,3 +415,38 @@ async def test_stream_cancellation_propagates_to_provider_without_fallback():
 
     assert primary.was_cancelled is True
     assert fallback.was_called is False
+
+
+async def test_rag_rate_limit_429_includes_cors_and_exposed_retry_after(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    limiter = InMemorySlidingWindowRateLimiter()
+    mock_service = AsyncMock()
+    mock_service.search.return_value = []
+
+    monkeypatch.setattr(settings, "RAG_RATE_LIMIT_WINDOW_SECONDS", 60)
+    monkeypatch.setattr(settings, "RAG_RATE_LIMIT_GUEST_SEARCH", 1)
+
+    app.dependency_overrides[get_rag_service] = lambda: mock_service
+    app.dependency_overrides[get_rag_rate_limiter] = lambda: limiter
+    app.dependency_overrides[get_optional_current_user] = lambda: None
+
+    origin = "http://localhost:3000"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        r1 = await client.post(
+            "/api/v1/rag/search",
+            json={"query": "hoc bong"},
+            headers={"Origin": origin},
+        )
+        r2 = await client.post(
+            "/api/v1/rag/search",
+            json={"query": "hoc bong"},
+            headers={"Origin": origin},
+        )
+
+    assert r1.status_code == 200
+    assert r2.status_code == 429
+    assert r2.headers.get("access-control-allow-origin") == origin
+    exposed = [h.strip().lower() for h in r2.headers.get("access-control-expose-headers", "").split(",")]
+    assert "retry-after" in exposed
+    assert int(r2.headers["retry-after"]) >= 1
