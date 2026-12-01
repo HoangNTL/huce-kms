@@ -7,6 +7,7 @@ import { useChatStore } from "@/stores/use-chat-store"
 import { toast } from "@/components/ui/sonner"
 import { API_BASE_URL } from "@/config/env"
 import { ApiError, silentRefreshToken } from "@/lib/api-client"
+import { decideRetryAction } from "../lib/retry-decision"
 import { chatService } from "../services/chat-service"
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -464,7 +465,7 @@ export function useRAGStream(threadId: string) {
   }, [])
 
   const retryLastTurn = React.useCallback(
-    (categoryId?: string | number) => {
+    async (categoryId?: string | number) => {
       if (isLoading || rateLimitSeconds > 0 || messages.length < 2) return
       const last = messages[messages.length - 1]
       const prevUser = messages[messages.length - 2]
@@ -475,9 +476,32 @@ export function useRAGStream(threadId: string) {
       ) {
         return
       }
+
+      // Check for stop-at-the-end race: if backend already persisted this turn, adopt it instead of duplicating
+      const decision = await decideRetryAction({
+        conversationId: isPersistedThread ? threadId : null,
+        lastUserContent: prevUser.content,
+        fetchConversation: (id) => chatService.getConversation(id),
+      })
+      if (!isMountedRef.current) return
+
+      if (decision.action === "adopt_persisted") {
+        const adopted: ChatMessage[] = decision.messages.map((m) => ({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+          citations: m.citations || [],
+          feedback: m.feedback || undefined,
+          created_at: formatDisplayTime(m.created_at),
+          status: "complete",
+        }))
+        setMessages(adopted)
+        return
+      }
+
       void sendMessage(prevUser.content, categoryId, { replaceLastPair: true })
     },
-    [isLoading, rateLimitSeconds, messages, sendMessage]
+    [isLoading, rateLimitSeconds, messages, isPersistedThread, threadId, sendMessage]
   )
 
   const submitFeedback = React.useCallback(
