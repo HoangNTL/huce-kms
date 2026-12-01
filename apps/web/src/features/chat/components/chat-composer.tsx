@@ -1,10 +1,15 @@
 "use client"
 
 import * as React from "react"
-import { Send, Square } from "lucide-react"
+import { FolderTree, Send, Square } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
+
+export interface ChatCategoryOption {
+  id: string
+  name: string
+}
 
 interface ChatComposerProps {
   onSend: (message: string) => void
@@ -12,6 +17,9 @@ interface ChatComposerProps {
   isStreaming?: boolean
   disabled?: boolean
   cooldownSeconds?: number
+  categories?: ChatCategoryOption[]
+  selectedCategoryId?: string
+  onCategoryChange?: (categoryId: string) => void
   placeholder?: string
   className?: string
 }
@@ -24,6 +32,9 @@ export function ChatComposer({
   isStreaming = false,
   disabled = false,
   cooldownSeconds = 0,
+  categories,
+  selectedCategoryId = "",
+  onCategoryChange,
   placeholder = "Nhập câu hỏi của bạn...",
   className,
 }: ChatComposerProps) {
@@ -64,8 +75,27 @@ export function ChatComposer({
         rows={2}
         className="min-h-[50px] resize-none border-0 bg-transparent p-1 text-sm text-heading placeholder:text-slate-400 dark:placeholder:text-slate-500 focus-visible:ring-0 focus-visible:outline-none"
       />
-      <div className="flex items-center justify-between pt-2">
-        <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {categories && categories.length > 0 && onCategoryChange && (
+            <label className="inline-flex items-center gap-1.5 rounded-lg border border-border/80 bg-background/70 px-2 py-1 text-2xs text-muted transition-colors focus-within:border-brand-primary">
+              <FolderTree className="h-3 w-3 shrink-0 text-brand-primary" />
+              <select
+                value={selectedCategoryId}
+                onChange={(e) => onCategoryChange(e.target.value)}
+                disabled={disabled}
+                aria-label="Lọc câu hỏi theo danh mục"
+                className="max-w-[160px] cursor-pointer truncate bg-transparent text-2xs font-medium text-heading focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <option value="">Tất cả danh mục</option>
+                {categories.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {isCoolingDown ? (
             <span className="text-2xs font-medium text-amber-700 dark:text-amber-400">
               Vui lòng thử lại sau {cooldownSeconds} giây

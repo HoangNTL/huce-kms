@@ -13,8 +13,10 @@ import {
   FeedbackButtons,
   MarkdownContent,
   useRAGStream,
+  type ChatCategoryOption,
   type Citation,
 } from "@/features/chat"
+import { categoryService } from "@/features/categories"
 import { ROUTES } from "@/constants/routes"
 import { cn } from "@/lib/utils"
 
@@ -44,6 +46,44 @@ function ChatDetailView({ threadId }: { threadId: string }) {
   const scrollContainerRef = React.useRef<HTMLDivElement>(null)
   const isNearBottomRef = React.useRef(true)
   const [activeCitation, setActiveCitation] = React.useState<Citation | null>(null)
+  const [categories, setCategories] = React.useState<ChatCategoryOption[]>([])
+  const [selectedCategoryId, setSelectedCategoryId] = React.useState<string>(() => {
+    if (typeof window === "undefined") return ""
+    try {
+      const raw = sessionStorage.getItem("huce_pending_query")
+      if (!raw) return ""
+      const parsed = JSON.parse(raw) as { threadId?: unknown; categoryId?: unknown }
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        (!parsed.threadId || parsed.threadId === threadId) &&
+        typeof parsed.categoryId === "string"
+      ) {
+        return parsed.categoryId
+      }
+    } catch {
+      // Ignore storage read error
+    }
+    return ""
+  })
+
+  // Load categories for the optional scope filter (non-blocking)
+  React.useEffect(() => {
+    let cancelled = false
+    categoryService
+      .getCategories()
+      .then((items) => {
+        if (!cancelled && Array.isArray(items)) {
+          setCategories(items.map((c) => ({ id: String(c.id), name: c.name })))
+        }
+      })
+      .catch(() => {
+        // Non-blocking: chat works without category filter
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // Check and consume initial pending query if redirected from new chat page
   const hasTriggeredInitial = React.useRef(false)
@@ -55,11 +95,20 @@ function ChatDetailView({ threadId }: { threadId: string }) {
 
       let pendingQuery = raw
       let pendingThreadId: string | null = null
+      let pendingCategoryId: string | undefined
       try {
-        const parsed = JSON.parse(raw) as { threadId?: unknown; query?: unknown }
+        const parsed = JSON.parse(raw) as {
+          threadId?: unknown
+          query?: unknown
+          categoryId?: unknown
+        }
         if (parsed && typeof parsed === "object" && typeof parsed.query === "string") {
           pendingQuery = parsed.query
           pendingThreadId = typeof parsed.threadId === "string" ? parsed.threadId : null
+          pendingCategoryId =
+            typeof parsed.categoryId === "string" && parsed.categoryId
+              ? parsed.categoryId
+              : undefined
         }
       } catch {
         // Legacy plain-string payload fallback
@@ -73,7 +122,7 @@ function ChatDetailView({ threadId }: { threadId: string }) {
       hasTriggeredInitial.current = true
       isNearBottomRef.current = true
       if (pendingQuery.trim()) {
-        sendMessage(pendingQuery)
+        sendMessage(pendingQuery, pendingCategoryId)
       }
     } catch {
       // Ignore storage error
@@ -96,7 +145,7 @@ function ChatDetailView({ threadId }: { threadId: string }) {
 
   const handleSend = (content: string) => {
     isNearBottomRef.current = true
-    sendMessage(content)
+    sendMessage(content, selectedCategoryId || undefined)
   }
 
   return (
@@ -241,7 +290,7 @@ function ChatDetailView({ threadId }: { threadId: string }) {
                             size="sm"
                             variant="outline"
                             disabled={rateLimitSeconds > 0}
-                            onClick={() => retryLastTurn()}
+                            onClick={() => retryLastTurn(selectedCategoryId || undefined)}
                             className="h-6 gap-1 px-2 text-3xs font-medium"
                           >
                             <RefreshCw className="h-3 w-3" />
@@ -283,6 +332,9 @@ function ChatDetailView({ threadId }: { threadId: string }) {
             isStreaming={isLoading}
             disabled={isLoading || isLoadingHistory || historyError === "not_found"}
             cooldownSeconds={rateLimitSeconds}
+            categories={categories}
+            selectedCategoryId={selectedCategoryId}
+            onCategoryChange={setSelectedCategoryId}
           />
         </div>
       </div>

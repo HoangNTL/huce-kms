@@ -2,7 +2,8 @@
 
 import * as React from "react"
 import { useRouter } from "next/navigation"
-import { ChatComposer, chatService } from "@/features/chat"
+import { ChatComposer, chatService, type ChatCategoryOption } from "@/features/chat"
+import { categoryService } from "@/features/categories"
 import { useChatStore } from "@/stores/use-chat-store"
 import { ROUTES } from "@/constants/routes"
 
@@ -24,6 +25,25 @@ const suggestionPrompts = [
 export default function NewChatPage() {
   const router = useRouter()
   const [creating, setCreating] = React.useState(false)
+  const [categories, setCategories] = React.useState<ChatCategoryOption[]>([])
+  const [selectedCategoryId, setSelectedCategoryId] = React.useState("")
+
+  React.useEffect(() => {
+    let cancelled = false
+    categoryService
+      .getCategories()
+      .then((items) => {
+        if (!cancelled && Array.isArray(items)) {
+          setCategories(items.map((c) => ({ id: String(c.id), name: c.name })))
+        }
+      })
+      .catch(() => {
+        // Non-blocking: composer still works without category filter
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const handleSend = React.useCallback(
     async (promptMessage: string) => {
@@ -49,7 +69,11 @@ export default function NewChatPage() {
         try {
           sessionStorage.setItem(
             "huce_pending_query",
-            JSON.stringify({ threadId: targetId, query: trimmed })
+            JSON.stringify({
+              threadId: targetId,
+              query: trimmed,
+              categoryId: selectedCategoryId || undefined,
+            })
           )
         } catch {
           // Ignore storage error
@@ -59,7 +83,7 @@ export default function NewChatPage() {
         setCreating(false)
       }
     },
-    [creating, router]
+    [creating, router, selectedCategoryId]
   )
 
   return (
@@ -74,7 +98,13 @@ export default function NewChatPage() {
 
         {/* Input Composer in Center */}
         <div className="w-full text-left">
-          <ChatComposer onSend={handleSend} disabled={creating} />
+          <ChatComposer
+            onSend={handleSend}
+            disabled={creating}
+            categories={categories}
+            selectedCategoryId={selectedCategoryId}
+            onCategoryChange={setSelectedCategoryId}
+          />
         </div>
 
         {/* Compact 1-line suggestion chips */}
