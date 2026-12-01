@@ -11,6 +11,7 @@ import {
 } from "recharts"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
+import { formatVnShortDate } from "../lib/date-utils"
 import type { CategoryDocumentCount, DailyQuestionCount } from "../types"
 import { SectionErrorState } from "./section-error-card"
 
@@ -21,21 +22,6 @@ interface DashboardChartsProps {
   chatError: boolean
   documentsError: boolean
   onRetry: () => void
-}
-
-/** Format YYYY-MM-DD (already in Asia/Ho_Chi_Minh from backend) as dd/MM without UTC shift. */
-function formatVnShortDate(isoDate: string): string {
-  const parts = isoDate.split("-")
-  if (parts.length === 3) {
-    return `${parts[2]}/${parts[1]}`
-  }
-  const parsed = Date.parse(isoDate)
-  if (Number.isNaN(parsed)) return isoDate
-  return new Intl.DateTimeFormat("vi-VN", {
-    timeZone: "Asia/Ho_Chi_Minh",
-    day: "2-digit",
-    month: "2-digit",
-  }).format(new Date(parsed))
 }
 
 export function DashboardCharts({

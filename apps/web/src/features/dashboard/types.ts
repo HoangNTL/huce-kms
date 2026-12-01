@@ -1,3 +1,8 @@
+/**
+ * Hand-written TypeScript mirror of backend Pydantic schemas in:
+ * `apps/backend/src/api/schemas/dashboard.py`
+ */
+
 export type ServiceHealthStatus = "healthy" | "degraded" | "down"
 
 export interface ServiceStatus {

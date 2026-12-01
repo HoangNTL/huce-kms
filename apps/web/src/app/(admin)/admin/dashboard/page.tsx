@@ -1,7 +1,8 @@
 "use client"
 
 import * as React from "react"
-import { RefreshCw } from "lucide-react"
+import { AlertCircle, RefreshCw } from "lucide-react"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/sonner"
 import {
@@ -22,83 +23,136 @@ import {
 } from "@/features/documents"
 
 const AUTO_REFRESH_INTERVAL_MS = 45_000
+const STATS_ERROR_TOAST_ID = "dashboard-stats-error"
+const DOCS_ERROR_TOAST_ID = "dashboard-docs-error"
 
 export default function AdminDashboardPage() {
   const [stats, setStats] = React.useState<DashboardStats | null>(null)
   const [recentDocs, setRecentDocs] = React.useState<DocumentMetadata[]>([])
+  const [hasLoadedDocs, setHasLoadedDocs] = React.useState(false)
   const [statsError, setStatsError] = React.useState(false)
   const [docsError, setDocsError] = React.useState(false)
+  const [isStale, setIsStale] = React.useState(false)
   const [isLoading, setIsLoading] = React.useState(true)
   const [isRefreshing, setIsRefreshing] = React.useState(false)
   const [isUploadOpen, setIsUploadOpen] = React.useState(false)
-  const [refreshKey, setRefreshKey] = React.useState(0)
 
-  React.useEffect(() => {
-    let ignore = false
+  const inFlightRef = React.useRef(false)
+  const isMountedRef = React.useRef(true)
+  const hasStatsRef = React.useRef(false)
+  const hasDocsRef = React.useRef(false)
 
-    Promise.allSettled([
-      dashboardService.getStats(),
-      documentService.getDocuments({ page: 1, pageSize: 4 }),
-    ]).then(([statsRes, docsRes]) => {
-      if (ignore) return
+  const fetchDashboard = React.useCallback(async () => {
+    if (inFlightRef.current) return
+    inFlightRef.current = true
+
+    try {
+      const [statsRes, docsRes] = await Promise.allSettled([
+        dashboardService.getStats(),
+        documentService.getDocuments({ page: 1, pageSize: 4 }),
+      ])
+
+      if (!isMountedRef.current) return
+
+      let anyPollFailed = false
 
       if (statsRes.status === "fulfilled") {
         setStats(statsRes.value)
+        hasStatsRef.current = true
         setStatsError(false)
       } else {
-        setStatsError(true)
+        anyPollFailed = true
+        if (!hasStatsRef.current) {
+          setStatsError(true)
+        }
         toast.error("Không thể tải thống kê hệ thống", {
+          id: STATS_ERROR_TOAST_ID,
           description: "Vui lòng kiểm tra kết nối máy chủ và thử lại.",
         })
       }
 
       if (docsRes.status === "fulfilled") {
         setRecentDocs(docsRes.value.items || [])
+        hasDocsRef.current = true
+        setHasLoadedDocs(true)
         setDocsError(false)
       } else {
-        setDocsError(true)
-        toast.error("Không thể tải danh sách tài liệu mới nhất")
+        anyPollFailed = true
+        if (!hasDocsRef.current) {
+          setDocsError(true)
+        }
+        toast.error("Không thể tải danh sách tài liệu mới nhất", {
+          id: DOCS_ERROR_TOAST_ID,
+        })
       }
 
-      setIsLoading(false)
-      setIsRefreshing(false)
-    })
-
-    return () => {
-      ignore = true
+      setIsStale(anyPollFailed && (hasStatsRef.current || hasDocsRef.current))
+    } finally {
+      inFlightRef.current = false
+      if (isMountedRef.current) {
+        setIsLoading(false)
+        setIsRefreshing(false)
+      }
     }
-  }, [refreshKey])
+  }, [])
 
-  // Auto-refresh every 45s while tab is visible (pauses when tab is hidden)
   React.useEffect(() => {
+    isMountedRef.current = true
+    void fetchDashboard()
+
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") {
-        setRefreshKey((prev) => prev + 1)
+        void fetchDashboard()
       }
     }, AUTO_REFRESH_INTERVAL_MS)
 
-    return () => window.clearInterval(timer)
-  }, [])
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void fetchDashboard()
+      }
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange)
+
+    return () => {
+      isMountedRef.current = false
+      window.clearInterval(timer)
+      document.removeEventListener("visibilitychange", handleVisibilityChange)
+    }
+  }, [fetchDashboard])
 
   const handleRefresh = React.useCallback(() => {
+    if (inFlightRef.current) return
     setIsRefreshing(true)
-    setRefreshKey((prev) => prev + 1)
-  }, [])
+    void fetchDashboard()
+  }, [fetchDashboard])
 
   const partialErrors = React.useMemo(
     () => new Set(stats?.errors ?? []),
     [stats?.errors]
   )
-  const documentsSectionError = statsError || partialErrors.has("documents")
-  const chatSectionError = statsError || partialErrors.has("chat")
-  const crawlerSectionError = statsError || partialErrors.has("crawler")
+  const showInitialStatsError = statsError && stats === null
+  const showInitialDocsError = docsError && !hasLoadedDocs
+  const documentsSectionError = showInitialStatsError || partialErrors.has("documents")
+  const chatSectionError = showInitialStatsError || partialErrors.has("chat")
+  const crawlerSectionError = showInitialStatsError || partialErrors.has("crawler")
 
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <h1 className="font-heading text-xl font-bold tracking-tight text-heading">
-          Tổng quan Hệ thống
-        </h1>
+        <div className="flex items-center gap-2.5">
+          <h1 className="font-heading text-xl font-bold tracking-tight text-heading">
+            Tổng quan Hệ thống
+          </h1>
+          {isStale && (
+            <Badge
+              variant="outline"
+              className="gap-1 border-amber-300 bg-amber-50 text-2xs font-medium text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+            >
+              <AlertCircle className="h-3 w-3" />
+              <span>Chưa cập nhật</span>
+            </Badge>
+          )}
+        </div>
 
         <Button
           variant="outline"
@@ -117,7 +171,7 @@ export default function AdminDashboardPage() {
       <StatCards
         stats={stats}
         isLoading={isLoading}
-        hasRequestError={statsError}
+        hasRequestError={showInitialStatsError}
         onRetry={handleRefresh}
       />
 
@@ -158,14 +212,14 @@ export default function AdminDashboardPage() {
         <HealthPanel
           services={stats?.services ?? null}
           isLoading={isLoading}
-          hasError={statsError}
+          hasError={showInitialStatsError}
           onRetry={handleRefresh}
         />
 
         <RecentDocumentsCard
           documents={recentDocs}
           isLoading={isLoading}
-          hasError={docsError}
+          hasError={showInitialDocsError}
           onRetry={handleRefresh}
           onUploadClick={() => setIsUploadOpen(true)}
         />
