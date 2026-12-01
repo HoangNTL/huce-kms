@@ -17,6 +17,9 @@ from api.core.rate_limit import (
     get_client_ip,
     get_rag_concurrency_guard,
     get_rag_rate_limiter,
+    normalize_ip,
+    normalize_ip_for_rate_limit,
+    resolve_rate_limit_identity,
 )
 from api.main import app
 from api.schemas.rag import RAGQueryResponse
@@ -450,3 +453,27 @@ async def test_rag_rate_limit_429_includes_cors_and_exposed_retry_after(
     exposed = [h.strip().lower() for h in r2.headers.get("access-control-expose-headers", "").split(",")]
     assert "retry-after" in exposed
     assert int(r2.headers["retry-after"]) >= 1
+
+
+def test_ip_normalization_ipv4_mapped_ipv6_prefix_and_xff_right_to_left():
+    # (a) IPv4-mapped IPv6 unwraps to IPv4
+    assert normalize_ip("::ffff:203.0.113.10") == "203.0.113.10"
+    assert normalize_ip_for_rate_limit("::ffff:203.0.113.10") == "203.0.113.10"
+    req_mapped = _make_request("::ffff:203.0.113.10")
+    assert get_client_ip(req_mapped, trusted_proxies=["127.0.0.1"]) == "203.0.113.10"
+
+    # (b) IPv6 clients are bucketed by /64 prefix
+    req_v6_a = _make_request("2001:db8:1:2::1")
+    req_v6_b = _make_request("2001:db8:1:2::dead:beef")
+    key_a, auth_a = resolve_rate_limit_identity(req_v6_a, None)
+    key_b, auth_b = resolve_rate_limit_identity(req_v6_b, None)
+    assert auth_a is False and auth_b is False
+    assert key_a == "ip:2001:db8:1:2::/64"
+    assert key_b == "ip:2001:db8:1:2::/64"
+
+    # (c) X-Forwarded-For walked right-to-left: spoofed leftmost IP is never returned
+    req_spoof = _make_request("127.0.0.1", xff="1.2.3.4, 198.51.100.77, 10.0.0.5")
+    assert (
+        get_client_ip(req_spoof, trusted_proxies=["127.0.0.1", "10.0.0.0/8"])
+        == "198.51.100.77"
+    )

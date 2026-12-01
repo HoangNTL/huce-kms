@@ -200,11 +200,37 @@ class InMemoryConcurrencyGuard:
         self._leases.clear()
 
 
+def normalize_ip(raw_ip: str) -> str:
+    """Normalize an IP string, unwrapping IPv4-mapped IPv6 (::ffff:a.b.c.d -> a.b.c.d)."""
+    candidate = raw_ip.strip()
+    if not candidate:
+        return "unknown"
+    try:
+        addr = ipaddress.ip_address(candidate)
+    except ValueError:
+        return candidate
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return str(addr.ipv4_mapped)
+    return str(addr)
+
+
+def normalize_ip_for_rate_limit(raw_ip: str) -> str:
+    """Normalize client IP for rate-limit bucketing (IPv4 exact, IPv6 grouped by /64 prefix)."""
+    canonical = normalize_ip(raw_ip)
+    try:
+        addr = ipaddress.ip_address(canonical)
+    except ValueError:
+        return canonical
+    if isinstance(addr, ipaddress.IPv6Address):
+        return str(ipaddress.IPv6Network((addr, 64), strict=False))
+    return str(addr)
+
+
 def _is_trusted_proxy(peer_ip: str, trusted_proxies: Sequence[str]) -> bool:
     if not peer_ip or not trusted_proxies:
         return False
     try:
-        peer_addr = ipaddress.ip_address(peer_ip)
+        peer_addr = ipaddress.ip_address(normalize_ip(peer_ip))
     except ValueError:
         return False
 
@@ -217,13 +243,13 @@ def _is_trusted_proxy(peer_ip: str, trusted_proxies: Sequence[str]) -> bool:
         except ValueError:
             logger.warning("Ignoring malformed TRUSTED_PROXIES entry: %r", candidate)
             continue
-        if peer_addr in network:
+        if peer_addr.version == network.version and peer_addr in network:
             return True
     return False
 
 
 def get_client_ip(request: Request, trusted_proxies: Sequence[str] | None = None) -> str:
-    """Resolve real client IP, honoring X-Forwarded-For only from trusted proxies."""
+    """Resolve real client IP, honoring X-Forwarded-For right-to-left only from trusted proxies."""
     peer_host = request.client.host if request.client and request.client.host else ""
     proxies = settings.TRUSTED_PROXIES if trusted_proxies is None else trusted_proxies
     if isinstance(proxies, str):
@@ -236,11 +262,9 @@ def get_client_ip(request: Request, trusted_proxies: Sequence[str] | None = None
             hops = [hop.strip() for hop in xff.split(",") if hop.strip()]
             for hop in reversed(hops):
                 if not _is_trusted_proxy(hop, proxies):
-                    return hop
-            if hops:
-                return hops[0]
+                    return normalize_ip(hop)
 
-    return peer_host or "unknown"
+    return normalize_ip(peer_host) if peer_host else "unknown"
 
 
 def resolve_rate_limit_identity(
@@ -250,7 +274,7 @@ def resolve_rate_limit_identity(
     """Return `(rate_limit_key, is_authenticated)` for user-ID or guest-IP keying."""
     if current_user is not None:
         return f"user:{current_user.id}", True
-    return f"ip:{get_client_ip(request)}", False
+    return f"ip:{normalize_ip_for_rate_limit(get_client_ip(request))}", False
 
 
 @lru_cache(maxsize=1)
