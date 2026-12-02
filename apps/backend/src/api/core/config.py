@@ -133,6 +133,9 @@ class Settings(BaseSettings):
     CRAWLER_MAX_FILE_SIZE_MB: int = 20
     CRAWLER_USER_AGENT: str = "HUCE-KMS-Crawler/1.0 (+https://huce.edu.vn)"
 
+    # Background Task Recovery
+    STUCK_MINUTES: int = 30
+
     # JWT & Security Configuration
     SECRET_KEY: str = "huce-kms-super-secret-key-change-in-production-2026"
     ALGORITHM: str = "HS256"

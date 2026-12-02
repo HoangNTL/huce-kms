@@ -170,21 +170,83 @@ class CrawlSessionRepository(BaseRepository[CrawlSession]):
         return list(res.scalars().all())
 
     @classmethod
-    async def recover_interrupted_sessions(cls) -> int:
+    async def recover_interrupted_sessions(
+        cls,
+        *,
+        active_session_ids: set[str] | None = None,
+        now: datetime | None = None,
+        session: AsyncSession | None = None,
+    ) -> int:
+        """Mark PENDING/IN_PROGRESS crawl sessions with no live background task as INTERRUPTED.
+
+        Idempotent: re-running after recovery updates 0 rows.
+        Backward-compatible with `await CrawlSessionRepository.recover_interrupted_sessions()`.
         """
-        FastAPI lifespan startup recovery:
-        Finds any session lingering in PENDING or IN_PROGRESS and transitions it to INTERRUPTED.
-        """
-        async with async_session_factory() as session:
-            stmt = (
-                update(CrawlSession)
-                .where(CrawlSession.status.in_([CrawlSessionStatus.PENDING, CrawlSessionStatus.IN_PROGRESS]))
-                .values(
-                    status=CrawlSessionStatus.INTERRUPTED,
-                    error_message="Session interrupted by system shutdown/restart.",
-                    completed_at=datetime.now(timezone.utc),
+        from api.services.crawler.task_manager import crawl_task_manager
+
+        current_time = now or datetime.now(timezone.utc)
+        explicit_active_ids = (
+            set(active_session_ids)
+            if active_session_ids is not None
+            else crawl_task_manager.get_active_session_ids()
+        )
+
+        async def _execute(db: AsyncSession) -> int:
+            candidate_stmt = select(CrawlSession.id, CrawlSession.session_id_str).where(
+                CrawlSession.status.in_(
+                    [CrawlSessionStatus.PENDING, CrawlSessionStatus.IN_PROGRESS]
                 )
             )
-            res = await session.execute(stmt)
-            await session.commit()
-            return res.rowcount
+            rows = (await db.execute(candidate_stmt)).all()
+            if not rows:
+                return 0
+
+            stale_uuids: list[UUID] = []
+            skipped_active = 0
+            for sess_uuid, sess_id_str in rows:
+                if sess_id_str in explicit_active_ids or (
+                    active_session_ids is None and crawl_task_manager.is_active(sess_id_str)
+                ):
+                    skipped_active += 1
+                    continue
+                stale_uuids.append(sess_uuid)
+
+            if skipped_active > 0:
+                logger.info(
+                    "Skipped %d active crawl session(s) during interrupted-session recovery.",
+                    skipped_active,
+                )
+
+            if not stale_uuids:
+                return 0
+
+            update_stmt = (
+                update(CrawlSession)
+                .where(
+                    CrawlSession.id.in_(stale_uuids),
+                    CrawlSession.status.in_(
+                        [CrawlSessionStatus.PENDING, CrawlSessionStatus.IN_PROGRESS]
+                    ),
+                )
+                .values(
+                    status=CrawlSessionStatus.INTERRUPTED,
+                    error_message="Interrupted/timeout: tiến trình crawler không còn chạy.",
+                    completed_at=current_time,
+                )
+            )
+            res = await db.execute(update_stmt)
+            recovered = int(getattr(res, "rowcount", 0) or 0)
+            if recovered > 0:
+                logger.warning(
+                    "Recovered %d interrupted crawl session(s) -> INTERRUPTED.",
+                    recovered,
+                )
+            return recovered
+
+        if session is not None:
+            return await _execute(session)
+
+        async with async_session_factory() as db_session:
+            recovered = await _execute(db_session)
+            await db_session.commit()
+            return recovered

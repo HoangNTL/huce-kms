@@ -54,6 +54,14 @@ class CrawlTaskManager:
                 return s_id
         return None
 
+    def get_active_session_ids(self) -> set[str]:
+        """Return all session_ids with currently running background crawl tasks."""
+        return {
+            s_id
+            for s_id, task in list(self._tasks.items())
+            if task is not None and not task.done()
+        }
+
     def clear(self, session_id: str) -> None:
         """Manually clear a finished task."""
         self._tasks.pop(session_id, None)

@@ -1,13 +1,21 @@
+import logging
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
+
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from api.constants.enums import DocumentStatus
+from api.core.config import settings
 from api.core.database import async_session_factory
 from api.models.document import Document
 from api.repositories.base import BaseRepository
+
+logger = logging.getLogger("huce_kms.repositories.document")
+
+STUCK_DOCUMENT_ERROR_MESSAGE = "Interrupted/timeout, cần re-index"
 
 
 class DocumentRepository(BaseRepository[Document]):
@@ -129,17 +137,92 @@ class DocumentRepository(BaseRepository[Document]):
         return documents, total
 
     @classmethod
-    async def recover_interrupted_documents(cls) -> int:
-        """Mark any documents stuck in PROCESSING after a server restart as FAILED."""
-        async with async_session_factory() as session:
-            stmt = (
+    async def recover_interrupted_documents(
+        cls,
+        *,
+        stuck_minutes: int | None = None,
+        active_document_ids: set[UUID] | None = None,
+        now: datetime | None = None,
+        session: AsyncSession | None = None,
+    ) -> int:
+        """Mark documents stuck in PROCESSING past STUCK_MINUTES as FAILED, skipping active tasks.
+
+        Idempotent: re-running after recovery updates 0 rows.
+        Backward-compatible with `await DocumentRepository.recover_interrupted_documents()`.
+        """
+        from api.services.document_worker import (
+            get_active_indexing_document_ids,
+            is_document_indexing_active,
+        )
+
+        effective_stuck_minutes = (
+            settings.STUCK_MINUTES if stuck_minutes is None else stuck_minutes
+        )
+        current_time = now or datetime.now(UTC)
+        cutoff = current_time - timedelta(minutes=effective_stuck_minutes)
+        explicit_active_ids = (
+            set(active_document_ids)
+            if active_document_ids is not None
+            else get_active_indexing_document_ids()
+        )
+
+        async def _execute(db: AsyncSession) -> int:
+            conditions = [
+                Document.status == DocumentStatus.PROCESSING,
+                Document.deleted_at.is_(None),
+            ]
+            if effective_stuck_minutes > 0:
+                conditions.append(Document.updated_at < cutoff)
+
+            candidate_stmt = select(Document.id).where(*conditions)
+            candidate_ids = list((await db.execute(candidate_stmt)).scalars().all())
+            if not candidate_ids:
+                return 0
+
+            stale_ids: list[UUID] = []
+            skipped_active = 0
+            for doc_id in candidate_ids:
+                if doc_id in explicit_active_ids or (
+                    active_document_ids is None and is_document_indexing_active(doc_id)
+                ):
+                    skipped_active += 1
+                    continue
+                stale_ids.append(doc_id)
+
+            if skipped_active > 0:
+                logger.info(
+                    "Skipped %d active PROCESSING document(s) during stuck-task recovery.",
+                    skipped_active,
+                )
+
+            if not stale_ids:
+                return 0
+
+            update_stmt = (
                 update(Document)
-                .where(Document.status == DocumentStatus.PROCESSING)
+                .where(
+                    Document.id.in_(stale_ids),
+                    Document.status == DocumentStatus.PROCESSING,
+                )
                 .values(
                     status=DocumentStatus.FAILED,
-                    error_message="Quá trình xử lý tài liệu bị gián đoạn do máy chủ khởi động lại. Vui lòng thử xử lý lại.",
+                    error_message=STUCK_DOCUMENT_ERROR_MESSAGE,
                 )
             )
-            res = await session.execute(stmt)
-            await session.commit()
-            return res.rowcount or 0
+            res = await db.execute(update_stmt)
+            recovered = int(getattr(res, "rowcount", 0) or 0)
+            if recovered > 0:
+                logger.warning(
+                    "Recovered %d stuck PROCESSING document(s) (threshold=%d min) -> FAILED.",
+                    recovered,
+                    effective_stuck_minutes,
+                )
+            return recovered
+
+        if session is not None:
+            return await _execute(session)
+
+        async with async_session_factory() as db_session:
+            recovered = await _execute(db_session)
+            await db_session.commit()
+            return recovered

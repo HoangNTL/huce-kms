@@ -58,12 +58,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.warning("[STARTUP] Interrupted crawl sessions recovery: %s", e)
 
-    # Recover any documents left in PROCESSING state from previous process shutdown
+    # Recover any documents left in PROCESSING state past STUCK_MINUTES from previous process shutdown
     try:
         from api.repositories.document import DocumentRepository
-        recovered_docs = await DocumentRepository.recover_interrupted_documents()
+        recovered_docs = await DocumentRepository.recover_interrupted_documents(
+            stuck_minutes=settings.STUCK_MINUTES
+        )
         if recovered_docs > 0:
-            logger.info("[STARTUP] Recovered %d interrupted document(s).", recovered_docs)
+            logger.info(
+                "[STARTUP] Recovered %d stuck document(s) (threshold=%d min).",
+                recovered_docs,
+                settings.STUCK_MINUTES,
+            )
     except Exception as e:
         logger.warning("[STARTUP] Interrupted documents recovery: %s", e)
 

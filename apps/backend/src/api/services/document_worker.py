@@ -100,3 +100,18 @@ def schedule_document_indexing(
     _background_indexing_tasks[document_id] = task
     task.add_done_callback(lambda _t: _background_indexing_tasks.pop(document_id, None))
     return task
+
+
+def is_document_indexing_active(document_id: UUID) -> bool:
+    """Return True if a background indexing task is currently running for `document_id`."""
+    task = _background_indexing_tasks.get(document_id)
+    return task is not None and not task.done()
+
+
+def get_active_indexing_document_ids() -> set[UUID]:
+    """Return all document IDs whose background indexing tasks are currently running."""
+    return {
+        doc_id
+        for doc_id, task in list(_background_indexing_tasks.items())
+        if task is not None and not task.done()
+    }
