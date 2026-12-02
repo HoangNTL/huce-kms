@@ -2,7 +2,6 @@
 
 import {
   AlertCircle,
-  ArrowUpRight,
   FileText,
   HardDrive,
   Layers,
@@ -32,17 +31,15 @@ export function StatCards({
         {Array.from({ length: 4 }).map((_, idx) => (
           <Card
             key={idx}
-            className="rounded-2xl border border-border bg-surface p-4 py-3.5 shadow-xs"
+            className="rounded-xl border border-border bg-surface p-4 shadow-xs"
           >
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
-                <Skeleton className="h-10 w-10 rounded-xl" />
-                <Skeleton className="h-5 w-20 rounded-full" />
+                <Skeleton className="h-3.5 w-28" />
+                <Skeleton className="h-4 w-4 rounded" />
               </div>
-              <div className="space-y-1">
-                <Skeleton className="h-7 w-24" />
-                <Skeleton className="h-3.5 w-32" />
-              </div>
+              <Skeleton className="h-7 w-20" />
+              <Skeleton className="h-3 w-24" />
             </div>
           </Card>
         ))}
@@ -54,47 +51,43 @@ export function StatCards({
   const docsFailed = hasRequestError || !stats || errorSet.has("documents")
   const catalogFailed = hasRequestError || !stats || errorSet.has("catalog")
 
+  const indexedCount = stats ? (stats.indexed_documents ?? stats.total_documents) : 0
+  const avgChunksPerDoc =
+    !docsFailed && stats && indexedCount > 0
+      ? Math.round(stats.total_chunks / indexedCount)
+      : null
+
   const metrics = [
     {
       title: "Tổng số tài liệu",
       failed: docsFailed,
       value: stats ? stats.total_documents.toLocaleString() : "—",
-      subBadge:
+      subText:
         !catalogFailed && stats
           ? `${stats.total_categories} danh mục`
-          : "Danh mục: N/A",
+          : null,
       icon: FileText,
-      squircle: "bg-indigo-50 text-indigo-600 border-indigo-100 dark:bg-indigo-950/50 dark:text-indigo-400 dark:border-indigo-900",
-      badgeStyle: "bg-indigo-50 text-indigo-700 border-indigo-200/60 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800",
     },
     {
-      title: "Chunks đã Index Vector",
+      title: "Đoạn đã lập chỉ mục",
       failed: catalogFailed,
       value: stats ? stats.total_chunks.toLocaleString() : "—",
-      subBadge: "Qdrant Vector",
+      subText: avgChunksPerDoc ? `TB ${avgChunksPerDoc} đoạn/tài liệu` : null,
       icon: Layers,
-      squircle: "bg-emerald-50 text-emerald-600 border-emerald-100 dark:bg-emerald-950/50 dark:text-emerald-400 dark:border-emerald-900",
-      badgeStyle: "bg-emerald-50 text-emerald-700 border-emerald-200/60 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800",
     },
     {
       title: "Người dùng hệ thống",
       failed: catalogFailed,
       value: stats ? stats.total_users.toLocaleString() : "—",
-      subBadge: stats ? `${stats.active_users} kích hoạt` : "—",
+      subText: stats ? `${stats.active_users} đã kích hoạt` : null,
       icon: Users,
-      squircle: "bg-sky-50 text-sky-600 border-sky-100 dark:bg-sky-950/50 dark:text-sky-400 dark:border-sky-900",
-      badgeStyle: "bg-sky-50 text-sky-700 border-sky-200/60 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800",
     },
     {
-      title: "Dung lượng Kho tri thức",
+      title: "Dung lượng lưu trữ",
       failed: docsFailed,
       value: stats ? formatBytes(stats.total_file_size_bytes) : "—",
-      subBadge: stats
-        ? `${stats.indexed_documents ?? stats.total_documents} đã lập chỉ mục`
-        : "—",
+      subText: stats ? `${stats.total_documents.toLocaleString()} tệp` : null,
       icon: HardDrive,
-      squircle: "bg-amber-50 text-amber-600 border-amber-100 dark:bg-amber-950/50 dark:text-amber-400 dark:border-amber-900",
-      badgeStyle: "bg-amber-50 text-amber-700 border-amber-200/60 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800",
     },
   ]
 
@@ -105,49 +98,41 @@ export function StatCards({
         return (
           <Card
             key={item.title}
-            className="group relative overflow-hidden rounded-2xl border border-border bg-surface p-4 py-3.5 gap-0 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md"
+            className="rounded-xl border border-border bg-surface p-4 gap-0 shadow-xs"
           >
             {item.failed ? (
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-destructive/25 bg-destructive/10 text-destructive">
-                    <AlertCircle className="h-4.5 w-4.5" />
-                  </div>
+                  <p className="text-xs font-medium text-muted-foreground">{item.title}</p>
+                  <AlertCircle className="h-4 w-4 text-destructive" />
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm font-semibold text-destructive">Lỗi tải dữ liệu</p>
                   <button
                     type="button"
                     onClick={onRetry}
-                    className="cursor-pointer rounded-full border border-destructive/30 bg-destructive/5 px-2.5 py-0.5 text-2xs font-semibold text-destructive hover:bg-destructive/10"
+                    className="cursor-pointer text-xs font-medium text-brand-primary hover:underline"
                   >
                     Thử lại
                   </button>
                 </div>
-                <div className="space-y-0.5">
-                  <p className="text-sm font-semibold text-destructive">Lỗi tải dữ liệu</p>
-                  <p className="text-xs font-medium text-muted">{item.title}</p>
-                </div>
               </div>
             ) : (
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div
-                    className={`flex h-10 w-10 items-center justify-center rounded-xl border ${item.squircle} shadow-2xs transition-transform duration-200 group-hover:scale-105`}
-                  >
-                    <Icon className="h-4.5 w-4.5" />
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-muted-foreground">{item.title}</p>
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand-primary/8 text-brand-primary dark:bg-sky-400/10 dark:text-sky-400">
+                    <Icon className="h-3.5 w-3.5" />
                   </div>
-                  <span
-                    className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-semibold tracking-tight ${item.badgeStyle}`}
-                  >
-                    <ArrowUpRight className="h-3 w-3" />
-                    {item.subBadge}
-                  </span>
                 </div>
 
-                <div className="space-y-0.5">
-                  <p className="font-heading text-2xl font-extrabold tracking-tight text-heading">
-                    {item.value}
-                  </p>
-                  <p className="text-xs font-semibold text-heading/85">{item.title}</p>
-                </div>
+                <p className="font-heading text-2xl font-bold tracking-tight tabular-nums text-heading">
+                  {item.value}
+                </p>
+
+                {item.subText && (
+                  <p className="text-xs text-muted-foreground">{item.subText}</p>
+                )}
               </div>
             )}
           </Card>

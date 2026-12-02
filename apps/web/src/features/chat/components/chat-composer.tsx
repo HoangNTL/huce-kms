@@ -1,8 +1,15 @@
 "use client"
 
 import * as React from "react"
-import { FolderTree, Send, Square } from "lucide-react"
+import { Send, Square } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 
@@ -25,6 +32,7 @@ interface ChatComposerProps {
 }
 
 const MAX_QUERY_LENGTH = 1000
+const ALL_CATEGORIES_VALUE = "ALL"
 
 export function ChatComposer({
   onSend,
@@ -42,6 +50,18 @@ export function ChatComposer({
   const textareaRef = React.useRef<HTMLTextAreaElement>(null)
   const isCoolingDown = cooldownSeconds > 0
   const isSendBlocked = disabled || isCoolingDown
+  const selectValue = selectedCategoryId || ALL_CATEGORIES_VALUE
+  const isCategoryFiltered = Boolean(selectedCategoryId)
+
+  const categoryLabels = React.useMemo<Record<string, string>>(() => {
+    const map: Record<string, string> = {
+      [ALL_CATEGORIES_VALUE]: "Tất cả danh mục",
+    }
+    for (const cat of categories ?? []) {
+      map[cat.id] = cat.name
+    }
+    return map
+  }, [categories])
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -78,23 +98,42 @@ export function ChatComposer({
       <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
         <div className="flex flex-wrap items-center gap-2.5">
           {categories && categories.length > 0 && onCategoryChange && (
-            <label className="inline-flex items-center gap-1.5 rounded-lg border border-border/80 bg-background/70 px-2 py-1 text-2xs text-muted transition-colors focus-within:border-brand-primary">
-              <FolderTree className="h-3 w-3 shrink-0 text-brand-primary dark:text-sky-400" />
-              <select
-                value={selectedCategoryId}
-                onChange={(e) => onCategoryChange(e.target.value)}
-                disabled={disabled}
+            <Select
+              items={categoryLabels}
+              value={selectValue}
+              disabled={disabled}
+              onValueChange={(val) =>
+                onCategoryChange(!val || val === ALL_CATEGORIES_VALUE ? "" : String(val))
+              }
+            >
+              <SelectTrigger
+                size="sm"
                 aria-label="Lọc câu hỏi theo danh mục"
-                className="max-w-[160px] cursor-pointer truncate bg-transparent text-2xs font-medium text-heading focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 dark:[&>option]:bg-card dark:[&>option]:text-heading"
+                className={cn(
+                  "h-7 max-w-[180px] gap-1.5 rounded-lg border-border/80 bg-background/70 px-2.5 text-2xs font-medium text-heading shadow-none transition-colors hover:bg-muted/60 focus-visible:border-brand-primary focus-visible:ring-0 [&_svg:not([class*='size-'])]:size-3.5",
+                  isCategoryFiltered &&
+                    "border-brand-primary/30 bg-brand-primary/10 text-brand-primary hover:bg-brand-primary/15 dark:border-sky-400/30 dark:bg-sky-400/10 dark:text-sky-400"
+                )}
               >
-                <option value="">Tất cả danh mục</option>
+                <SelectValue placeholder="Tất cả danh mục" className="truncate">
+                  {(val) => categoryLabels[String(val)] ?? "Tất cả danh mục"}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent
+                align="start"
+                alignItemWithTrigger={false}
+                className="max-h-64 min-w-48"
+              >
+                <SelectItem value={ALL_CATEGORIES_VALUE} className="text-xs">
+                  Tất cả danh mục
+                </SelectItem>
                 {categories.map((cat) => (
-                  <option key={cat.id} value={cat.id}>
+                  <SelectItem key={cat.id} value={cat.id} className="text-xs">
                     {cat.name}
-                  </option>
+                  </SelectItem>
                 ))}
-              </select>
-            </label>
+              </SelectContent>
+            </Select>
           )}
           {isCoolingDown ? (
             <span className="text-2xs font-medium text-amber-700 dark:text-amber-400">

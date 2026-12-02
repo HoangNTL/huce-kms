@@ -1,15 +1,20 @@
 "use client"
 
+import * as React from "react"
 import {
   Bar,
   BarChart,
   CartesianGrid,
+  Pie,
+  PieChart,
   ResponsiveContainer,
+  Sector,
   Tooltip,
   XAxis,
   YAxis,
+  type PieSectorShapeProps,
 } from "recharts"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { formatVnShortDate } from "../lib/date-utils"
 import type { CategoryDocumentCount, DailyQuestionCount } from "../types"
@@ -24,6 +29,15 @@ interface DashboardChartsProps {
   onRetry: () => void
 }
 
+const CATEGORY_COLORS = [
+  "#005A9C", // HUCE brand blue
+  "#0D9488", // Teal
+  "#3B82F6", // Soft blue
+  "#6366F1", // Indigo
+  "#D97706", // Warm amber
+  "#64748B", // Slate
+]
+
 export function DashboardCharts({
   questionsPerDay,
   documentsByCategory,
@@ -32,6 +46,8 @@ export function DashboardCharts({
   documentsError,
   onRetry,
 }: DashboardChartsProps) {
+  const [activeCategoryIdx, setActiveCategoryIdx] = React.useState<number | null>(null)
+
   const questionChartData = (questionsPerDay ?? []).map((item) => ({
     label: formatVnShortDate(item.date),
     date: item.date,
@@ -39,29 +55,42 @@ export function DashboardCharts({
   }))
   const hasAnyQuestions = questionChartData.some((d) => d.count > 0)
 
-  const categoryChartData = (documentsByCategory ?? [])
-    .slice(0, 6)
-    .map((item) => ({
-      name:
-        item.category_name.length > 22
-          ? `${item.category_name.slice(0, 20)}…`
-          : item.category_name,
-      fullName: item.category_name,
-      count: item.count,
-    }))
-  const hasAnyCategoryDocs = categoryChartData.some((d) => d.count > 0)
+  const allCategories = documentsByCategory ?? []
+  const activeCategories = allCategories.filter((c) => c.count > 0)
+  const totalCategoryDocs = activeCategories.reduce((sum, c) => sum + c.count, 0)
+  const hasAnyCategoryDocs = totalCategoryDocs > 0
+
+  const visibleCategories =
+    activeCategories.length <= 6 ? activeCategories : activeCategories.slice(0, 5)
+  const donutData = visibleCategories.map((c, idx) => ({
+    id: c.category_id ?? c.category_name,
+    name: c.category_name,
+    count: c.count,
+    share: totalCategoryDocs > 0 ? Math.round((c.count / totalCategoryDocs) * 100) : 0,
+    color: CATEGORY_COLORS[idx % CATEGORY_COLORS.length],
+  }))
+  if (activeCategories.length > 6) {
+    const restCount = activeCategories.slice(5).reduce((sum, c) => sum + c.count, 0)
+    donutData.push({
+      id: "__others__",
+      name: `Danh mục khác (${activeCategories.length - 5})`,
+      count: restCount,
+      share: totalCategoryDocs > 0 ? Math.round((restCount / totalCategoryDocs) * 100) : 0,
+      color: CATEGORY_COLORS[5],
+    })
+  }
+
+  const activeCategory =
+    activeCategoryIdx !== null ? (donutData[activeCategoryIdx] ?? null) : null
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
       {/* (a) Questions per day (7 days) */}
-      <Card className="rounded-2xl border border-border bg-surface shadow-xs py-0 gap-0">
-        <CardHeader className="px-5 pt-4 pb-2">
+      <Card className="rounded-xl border border-border bg-surface shadow-xs py-0 gap-0">
+        <CardHeader className="px-5 pt-4 pb-3">
           <CardTitle className="font-heading text-sm font-bold text-heading">
             Lượt hỏi đáp 7 ngày gần nhất
           </CardTitle>
-          <CardDescription className="text-xs text-muted">
-            Số câu hỏi của người dùng theo ngày (múi giờ Việt Nam)
-          </CardDescription>
         </CardHeader>
         <CardContent className="px-5 pb-4">
           {isLoading ? (
@@ -135,14 +164,11 @@ export function DashboardCharts({
       </Card>
 
       {/* (b) Document distribution by category */}
-      <Card className="rounded-2xl border border-border bg-surface shadow-xs py-0 gap-0">
-        <CardHeader className="px-5 pt-4 pb-2">
+      <Card className="rounded-xl border border-border bg-surface shadow-xs py-0 gap-0">
+        <CardHeader className="px-5 pt-4 pb-3">
           <CardTitle className="font-heading text-sm font-bold text-heading">
-            Phân bố Tài liệu theo Danh mục
+            Phân bố tài liệu theo danh mục
           </CardTitle>
-          <CardDescription className="text-xs text-muted">
-            Số lượng tài liệu đang hoạt động theo từng danh mục tri thức
-          </CardDescription>
         </CardHeader>
         <CardContent className="px-5 pb-4">
           {isLoading ? (
@@ -160,61 +186,107 @@ export function DashboardCharts({
             <div
               role="img"
               aria-label="Biểu đồ phân bố tài liệu theo danh mục"
-              className="h-56 w-full"
+              className="flex flex-col items-center justify-center gap-4 sm:h-56 sm:flex-row sm:gap-8"
             >
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={categoryChartData}
-                  layout="vertical"
-                  margin={{ top: 4, right: 16, left: 8, bottom: 0 }}
-                >
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    horizontal={false}
-                    stroke="var(--border)"
-                    opacity={0.6}
-                  />
-                  <XAxis
-                    type="number"
-                    allowDecimals={false}
-                    tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    type="category"
-                    dataKey="name"
-                    width={120}
-                    tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <Tooltip
-                    cursor={{ fill: "var(--muted)", opacity: 0.2 }}
-                    contentStyle={{
-                      backgroundColor: "var(--popover)",
-                      borderColor: "var(--border)",
-                      borderRadius: "0.75rem",
-                      color: "var(--popover-foreground)",
-                      fontSize: "12px",
-                    }}
-                    formatter={(value) => [`${String(value ?? 0)} tài liệu`, "Số lượng"]}
-                    labelFormatter={(_label, payload) => {
-                      const first = payload?.[0]?.payload as { fullName?: string } | undefined
-                      return first?.fullName ?? String(_label)
-                    }}
-                  />
-                  <Bar
-                    dataKey="count"
-                    fill="#10b981"
-                    radius={[0, 6, 6, 0]}
-                    maxBarSize={24}
-                  />
-                </BarChart>
-              </ResponsiveContainer>
+              <div className="relative h-44 w-44 shrink-0 sm:h-48 sm:w-48">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={donutData}
+                      dataKey="count"
+                      nameKey="name"
+                      cx="50%"
+                      cy="50%"
+                      innerRadius="62%"
+                      outerRadius="88%"
+                      paddingAngle={2}
+                      strokeWidth={0}
+                      onMouseEnter={(_, idx) => setActiveCategoryIdx(idx)}
+                      onMouseLeave={() => setActiveCategoryIdx(null)}
+                      shape={(props: PieSectorShapeProps) => {
+                        const { key: sectorKey, ...rest } = props as PieSectorShapeProps & {
+                          key?: React.Key
+                        }
+                        return (
+                          <Sector
+                            key={sectorKey}
+                            {...rest}
+                            fill={donutData[props.index]?.color ?? CATEGORY_COLORS[0]}
+                            fillOpacity={
+                              activeCategory === null || activeCategoryIdx === props.index
+                                ? 1
+                                : 0.28
+                            }
+                            className="cursor-pointer transition-opacity duration-150 outline-none"
+                          />
+                        )
+                      }}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-4 text-center">
+                  {activeCategory ? (
+                    <>
+                      <span className="font-heading text-xl font-bold tabular-nums text-heading">
+                        {activeCategory.count.toLocaleString()}
+                      </span>
+                      <span className="text-2xs font-semibold tabular-nums text-muted-foreground">
+                        {activeCategory.share}%
+                      </span>
+                      <span className="mt-0.5 max-w-[96px] truncate text-[10px] text-muted-foreground">
+                        {activeCategory.name}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="font-heading text-xl font-bold tabular-nums text-heading">
+                        {totalCategoryDocs.toLocaleString()}
+                      </span>
+                      <span className="text-2xs text-muted-foreground">tài liệu</span>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="w-full max-w-[270px] space-y-1">
+                {donutData.map((item, idx) => {
+                  const isActive = activeCategoryIdx === idx
+                  const isDimmed = activeCategory !== null && !isActive
+                  return (
+                    <div
+                      key={item.id}
+                      onMouseEnter={() => setActiveCategoryIdx(idx)}
+                      onMouseLeave={() => setActiveCategoryIdx(null)}
+                      className={`flex cursor-default items-center justify-between gap-3 rounded-md px-2 py-1 text-xs transition-all duration-150 ${
+                        isActive ? "bg-muted/60" : ""
+                      } ${isDimmed ? "opacity-55" : "opacity-100"}`}
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-xs"
+                          style={{ backgroundColor: item.color }}
+                        />
+                        <span
+                          title={item.name}
+                          className="truncate font-medium text-heading"
+                        >
+                          {item.name}
+                        </span>
+                      </div>
+                      <span className="shrink-0 tabular-nums text-muted-foreground">
+                        <strong className="font-semibold text-heading">
+                          {item.count.toLocaleString()}
+                        </strong>{" "}
+                        <span className="text-2xs">({item.share}%)</span>
+                      </span>
+                    </div>
+                  )
+                })}
+              </div>
+
               <p className="sr-only">
-                {categoryChartData
-                  .map((d) => `${d.fullName}: ${d.count} tài liệu`)
+                {donutData
+                  .map((d) => `${d.name}: ${d.count} tài liệu (${d.share}%)`)
                   .join(", ")}
               </p>
             </div>

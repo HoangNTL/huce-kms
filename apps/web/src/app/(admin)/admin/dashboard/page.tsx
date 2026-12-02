@@ -1,10 +1,12 @@
 "use client"
 
 import * as React from "react"
-import { AlertCircle, RefreshCw } from "lucide-react"
+import Link from "next/link"
+import { AlertCircle, AlertTriangle, RefreshCw } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/sonner"
+import { ROUTES } from "@/constants/routes"
 import {
   ChatFeedbackCard,
   CrawlerCard,
@@ -16,6 +18,7 @@ import {
   dashboardService,
   type DashboardStats,
 } from "@/features/dashboard"
+import { formatVnTime } from "@/features/dashboard/lib/date-utils"
 import {
   DocumentUploadModal,
   documentService,
@@ -35,6 +38,7 @@ export default function AdminDashboardPage() {
   const [isStale, setIsStale] = React.useState(false)
   const [isLoading, setIsLoading] = React.useState(true)
   const [isRefreshing, setIsRefreshing] = React.useState(false)
+  const [lastUpdatedAt, setLastUpdatedAt] = React.useState<Date | null>(null)
   const [isUploadOpen, setIsUploadOpen] = React.useState(false)
 
   const inFlightRef = React.useRef(false)
@@ -49,7 +53,7 @@ export default function AdminDashboardPage() {
     try {
       const [statsRes, docsRes] = await Promise.allSettled([
         dashboardService.getStats(),
-        documentService.getDocuments({ page: 1, pageSize: 4 }),
+        documentService.getDocuments({ page: 1, pageSize: 5 }),
       ])
 
       if (!isMountedRef.current) return
@@ -87,6 +91,9 @@ export default function AdminDashboardPage() {
       }
 
       setIsStale(anyPollFailed && (hasStatsRef.current || hasDocsRef.current))
+      if (!anyPollFailed) {
+        setLastUpdatedAt(new Date())
+      }
     } finally {
       inFlightRef.current = false
       if (isMountedRef.current) {
@@ -136,12 +143,24 @@ export default function AdminDashboardPage() {
   const chatSectionError = showInitialStatsError || partialErrors.has("chat")
   const crawlerSectionError = showInitialStatsError || partialErrors.has("crawler")
 
+  const unhealthyServices = (stats?.services ?? []).filter((s) => s.status !== "healthy").length
+  const failedDocsCount = stats?.document_status_breakdown?.failed ?? 0
+  const pendingReviewCount = stats?.crawler?.review_queue_pending ?? 0
+  const crawlerErrorCount =
+    (stats?.crawler?.failed_sessions ?? 0) + (stats?.crawler?.interrupted_sessions ?? 0)
+  const hasActionableAlerts =
+    !isLoading &&
+    (unhealthyServices > 0 ||
+      failedDocsCount > 0 ||
+      pendingReviewCount > 0 ||
+      crawlerErrorCount > 0)
+
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <h1 className="font-heading text-xl font-bold tracking-tight text-heading">
-            Tổng quan Hệ thống
+            Tổng quan hệ thống
           </h1>
           {isStale && (
             <Badge
@@ -154,19 +173,67 @@ export default function AdminDashboardPage() {
           )}
         </div>
 
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={handleRefresh}
-          disabled={isRefreshing}
-          className="h-8 gap-1.5 border-border bg-surface text-xs font-medium text-heading hover:bg-surface-hover"
-        >
-          <RefreshCw
-            className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`}
-          />
-          <span>Làm mới</span>
-        </Button>
+        <div className="flex items-center gap-2.5">
+          {lastUpdatedAt && (
+            <span className="text-xs text-muted-foreground">
+              Cập nhật lúc {formatVnTime(lastUpdatedAt)}
+            </span>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleRefresh}
+            disabled={isRefreshing}
+            className="h-8 gap-1.5 border-border bg-surface text-xs font-medium text-heading hover:bg-surface-hover"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`}
+            />
+            <span>Làm mới</span>
+          </Button>
+        </div>
       </div>
+
+      {hasActionableAlerts && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-amber-300/80 bg-amber-50/80 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+        >
+          <div className="flex items-center gap-1.5 font-semibold">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>Cần chú ý:</span>
+          </div>
+          {unhealthyServices > 0 && (
+            <a href="#health-panel" className="underline-offset-2 hover:underline">
+              {unhealthyServices} dịch vụ gặp sự cố
+            </a>
+          )}
+          {failedDocsCount > 0 && (
+            <Link
+              href={ROUTES.ADMIN.DOCUMENTS}
+              className="underline-offset-2 hover:underline"
+            >
+              {failedDocsCount} tài liệu xử lý thất bại
+            </Link>
+          )}
+          {pendingReviewCount > 0 && (
+            <Link
+              href={ROUTES.ADMIN.CRAWLER}
+              className="underline-offset-2 hover:underline"
+            >
+              {pendingReviewCount} mục crawler chờ duyệt
+            </Link>
+          )}
+          {crawlerErrorCount > 0 && (
+            <Link
+              href={ROUTES.ADMIN.CRAWLER}
+              className="underline-offset-2 hover:underline"
+            >
+              {crawlerErrorCount} phiên crawler lỗi/gián đoạn
+            </Link>
+          )}
+        </div>
+      )}
 
       <StatCards
         stats={stats}
@@ -209,12 +276,14 @@ export default function AdminDashboardPage() {
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <HealthPanel
-          services={stats?.services ?? null}
-          isLoading={isLoading}
-          hasError={showInitialStatsError}
-          onRetry={handleRefresh}
-        />
+        <div id="health-panel" className="scroll-mt-4">
+          <HealthPanel
+            services={stats?.services ?? null}
+            isLoading={isLoading}
+            hasError={showInitialStatsError}
+            onRetry={handleRefresh}
+          />
+        </div>
 
         <RecentDocumentsCard
           documents={recentDocs}

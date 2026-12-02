@@ -1,7 +1,7 @@
 "use client"
 
-import { MessageSquare, ThumbsDown, ThumbsUp } from "lucide-react"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { ThumbsDown, ThumbsUp } from "lucide-react"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import type { ChatStats, FeedbackStats } from "../types"
 import { SectionErrorState } from "./section-error-card"
@@ -27,21 +27,11 @@ export function ChatFeedbackCard({
       : "N/A"
 
   return (
-    <Card className="rounded-2xl border border-border bg-surface shadow-xs py-0 gap-0">
+    <Card className="rounded-xl border border-border bg-surface shadow-xs py-0 gap-0">
       <CardHeader className="px-5 pt-4 pb-3">
-        <div className="flex items-center justify-between">
-          <div>
-            <CardTitle className="font-heading text-sm font-bold text-heading">
-              Hỏi đáp AI &amp; Đánh giá
-            </CardTitle>
-            <CardDescription className="text-xs text-muted">
-              Lượt câu hỏi người dùng và mức độ hài lòng câu trả lời
-            </CardDescription>
-          </div>
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-brand-primary/20 bg-brand-primary/10 text-brand-primary">
-            <MessageSquare className="h-4 w-4" />
-          </div>
-        </div>
+        <CardTitle className="font-heading text-sm font-bold text-heading">
+          Hỏi đáp AI &amp; đánh giá
+        </CardTitle>
       </CardHeader>
       <CardContent className="px-5 pb-4">
         {isLoading ? (
@@ -57,48 +47,64 @@ export function ChatFeedbackCard({
             compact
           />
         ) : (
-          <div className="grid grid-cols-2 gap-2.5">
-            <div className="rounded-xl border border-border/80 bg-surface/60 p-3">
-              <p className="text-2xs font-medium text-muted">Câu hỏi hôm nay</p>
-              <p className="mt-1 font-heading text-xl font-bold text-heading">
-                {chat.questions_today.toLocaleString()}
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-border/80 bg-surface/60 p-3">
-              <p className="text-2xs font-medium text-muted">7 ngày gần nhất</p>
-              <p className="mt-1 font-heading text-xl font-bold text-heading">
-                {chat.questions_last_7_days.toLocaleString()}
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-border/80 bg-surface/60 p-3">
-              <p className="text-2xs font-medium text-muted">Tổng phiên hội thoại</p>
-              <p className="mt-1 font-heading text-xl font-bold text-heading">
-                {chat.total_conversations.toLocaleString()}
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-border/80 bg-surface/60 p-3">
-              <div className="flex items-center justify-between">
-                <p className="text-2xs font-medium text-muted">Tỷ lệ hài lòng</p>
-                <span className="text-2xs text-muted">
-                  {feedback.sample_size.toLocaleString()} phản hồi
-                </span>
-              </div>
-              <div className="mt-1 flex items-baseline justify-between gap-2">
-                <p className="font-heading text-xl font-bold text-heading">
-                  {satisfactionText}
+          <div className="divide-y divide-border/70 border-t border-border/70">
+            <div className="grid grid-cols-2 divide-x divide-border/70">
+              <div className="py-3 pr-4">
+                <p className="text-2xs font-medium text-muted-foreground">Hôm nay</p>
+                <p className="mt-1 font-heading text-xl font-bold tabular-nums text-heading">
+                  {chat.questions_today.toLocaleString()}
                 </p>
-                <div className="flex items-center gap-2 text-2xs text-muted">
-                  <span className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400">
-                    <ThumbsUp className="h-3 w-3" />
-                    {feedback.likes}
+              </div>
+
+              <div className="py-3 pl-4">
+                <p className="text-2xs font-medium text-muted-foreground">7 ngày qua</p>
+                <p className="mt-1 font-heading text-xl font-bold tabular-nums text-heading">
+                  {chat.questions_last_7_days.toLocaleString()}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 divide-x divide-border/70">
+              <div className="pt-3 pr-4 pb-1">
+                <p className="text-2xs font-medium text-muted-foreground">
+                  Tổng phiên (tất cả)
+                </p>
+                <p className="mt-1 font-heading text-xl font-bold tabular-nums text-heading">
+                  {chat.total_conversations.toLocaleString()}
+                </p>
+              </div>
+
+              <div className="pt-3 pl-4 pb-1">
+                <div className="flex items-center justify-between gap-1">
+                  <p className="text-2xs font-medium text-muted-foreground">Tỷ lệ hài lòng</p>
+                  <span
+                    className="text-2xs text-muted-foreground"
+                    title={
+                      feedback.sample_size > 0 && feedback.sample_size < 10
+                        ? "Cỡ mẫu phản hồi còn nhỏ, tỷ lệ có thể biến động mạnh"
+                        : undefined
+                    }
+                  >
+                    {feedback.sample_size.toLocaleString()} phản hồi
+                    {feedback.sample_size > 0 && feedback.sample_size < 10
+                      ? " · mẫu nhỏ"
+                      : ""}
                   </span>
-                  <span className="inline-flex items-center gap-0.5 text-red-600 dark:text-red-400">
-                    <ThumbsDown className="h-3 w-3" />
-                    {feedback.dislikes}
-                  </span>
+                </div>
+                <div className="mt-1 flex items-baseline justify-between gap-2">
+                  <p className="font-heading text-xl font-bold tabular-nums text-heading">
+                    {satisfactionText}
+                  </p>
+                  <div className="flex items-center gap-2 text-2xs text-muted-foreground">
+                    <span className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400">
+                      <ThumbsUp className="h-3 w-3" />
+                      {feedback.likes}
+                    </span>
+                    <span className="inline-flex items-center gap-0.5 text-red-600 dark:text-red-400">
+                      <ThumbsDown className="h-3 w-3" />
+                      {feedback.dislikes}
+                    </span>
+                  </div>
                 </div>
               </div>
             </div>

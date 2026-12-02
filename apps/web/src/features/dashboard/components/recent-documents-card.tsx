@@ -1,13 +1,13 @@
 "use client"
 
 import Link from "next/link"
-import { ArrowRight, FileText, FolderOpen, Plus } from "lucide-react"
+import { ArrowRight, FolderOpen, Plus } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
-import { DocumentStatusBadge, type DocumentMetadata } from "@/features/documents"
+import { DocumentStatus, DocumentStatusBadge, type DocumentMetadata } from "@/features/documents"
 import { ROUTES } from "@/constants/routes"
-import { formatBytes } from "@/lib/utils"
+import { formatVnFullDate } from "../lib/date-utils"
 import { SectionErrorState } from "./section-error-card"
 
 interface RecentDocumentsCardProps {
@@ -26,16 +26,11 @@ export function RecentDocumentsCard({
   onUploadClick,
 }: RecentDocumentsCardProps) {
   return (
-    <Card className="rounded-2xl border border-border bg-surface shadow-xs py-0 gap-0">
+    <Card className="rounded-xl border border-border bg-surface shadow-xs py-0 gap-0">
       <CardHeader className="flex flex-row items-center justify-between px-5 pt-4 pb-3">
-        <div>
-          <CardTitle className="font-heading text-sm font-bold text-heading">
-            Tài liệu Tri thức Mới nhất
-          </CardTitle>
-          <CardDescription className="text-xs text-muted">
-            Các văn bản, quyết định và quy chế vừa nạp vào cơ sở dữ liệu
-          </CardDescription>
-        </div>
+        <CardTitle className="font-heading text-sm font-bold text-heading">
+          Tài liệu mới nhất
+        </CardTitle>
         <Link
           href={ROUTES.ADMIN.DOCUMENTS}
           className="flex items-center gap-1 text-xs font-semibold text-brand-primary hover:underline"
@@ -44,22 +39,16 @@ export function RecentDocumentsCard({
           <ArrowRight className="h-3.5 w-3.5" />
         </Link>
       </CardHeader>
-      <CardContent className="space-y-2.5 px-5 pb-4 text-xs">
+      <CardContent className="px-5 pb-4 text-xs">
         {isLoading ? (
-          <div className="space-y-2.5">
-            {Array.from({ length: 4 }).map((_, idx) => (
-              <div
-                key={idx}
-                className="flex items-center justify-between rounded-xl border border-border/80 p-3"
-              >
-                <div className="flex items-center gap-3">
-                  <Skeleton className="h-9 w-9 rounded-lg" />
-                  <div className="space-y-1.5">
-                    <Skeleton className="h-4 w-44" />
-                    <Skeleton className="h-3 w-28" />
-                  </div>
+          <div className="divide-y divide-border/70">
+            {Array.from({ length: 5 }).map((_, idx) => (
+              <div key={idx} className="flex items-center justify-between py-2.5">
+                <div className="space-y-1">
+                  <Skeleton className="h-3.5 w-48" />
+                  <Skeleton className="h-3 w-32" />
                 </div>
-                <Skeleton className="h-6 w-20 rounded-full" />
+                <Skeleton className="h-4 w-20 rounded" />
               </div>
             ))}
           </div>
@@ -69,18 +58,22 @@ export function RecentDocumentsCard({
             onRetry={onRetry}
           />
         ) : documents.length > 0 ? (
-          documents.map((doc) => {
-            const chunks = doc.chunk_count ?? 0
-            return (
-              <div
-                key={doc.id}
-                className="flex items-center justify-between rounded-xl border border-border/80 bg-surface/50 p-3 transition-colors hover:bg-surface-hover/70"
-              >
-                <div className="flex items-center gap-3 overflow-hidden">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-indigo-100 bg-indigo-50 text-indigo-600 dark:border-indigo-900 dark:bg-indigo-950/50 dark:text-indigo-400">
-                    <FileText className="h-4.5 w-4.5" />
-                  </div>
-                  <div className="overflow-hidden">
+          <div className="divide-y divide-border/70">
+            {documents.map((doc) => {
+              const chunks = doc.chunk_count ?? 0
+              const categoryName =
+                typeof doc.category === "object" && doc.category !== null
+                  ? doc.category.name
+                  : doc.category || "Chưa phân loại"
+              const uploadedDate = doc.created_at ? formatVnFullDate(doc.created_at) : null
+              const isIndexed = doc.status === DocumentStatus.INDEXED
+
+              return (
+                <div
+                  key={doc.id}
+                  className="-mx-2 flex items-center justify-between gap-3 rounded-lg px-2 py-2.5 transition-colors first:pt-1 last:pb-1 hover:bg-muted/30"
+                >
+                  <div className="min-w-0">
                     <Link
                       href={ROUTES.ADMIN.DOCUMENT_DETAIL(String(doc.id))}
                       className="block truncate font-semibold text-heading transition-colors hover:text-brand-primary"
@@ -88,23 +81,32 @@ export function RecentDocumentsCard({
                     >
                       {doc.title}
                     </Link>
-                    <p className="text-2xs text-muted">
-                      {chunks} chunks • {formatBytes(doc.file_size)} •{" "}
-                      <span className="font-medium text-heading/80">
-                        {typeof doc.category === "object" && doc.category !== null
-                          ? doc.category.name
-                          : doc.category || "Quy chế chung"}
-                      </span>
+                    <p className="truncate text-2xs text-muted-foreground">
+                      {chunks} đoạn •{" "}
+                      <span className="font-medium text-heading/85">{categoryName}</span>
+                      {uploadedDate ? (
+                        <span title={`Tải lên ngày ${uploadedDate}`}>
+                          {" "}
+                          • {uploadedDate}
+                        </span>
+                      ) : null}
                     </p>
                   </div>
-                </div>
 
-                <div className="shrink-0 pl-2">
-                  <DocumentStatusBadge status={doc.status} />
+                  <div className="shrink-0">
+                    {isIndexed ? (
+                      <span className="inline-flex items-center gap-1.5 text-2xs font-medium text-emerald-700 dark:text-emerald-400">
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+                        <span>Đã lập chỉ mục</span>
+                      </span>
+                    ) : (
+                      <DocumentStatusBadge status={doc.status} />
+                    )}
+                  </div>
                 </div>
-              </div>
-            )
-          })
+              )
+            })}
+          </div>
         ) : (
           <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border py-8 text-center">
             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-muted/40 text-muted">
