@@ -136,6 +136,9 @@ class Settings(BaseSettings):
     # Background Task Recovery
     STUCK_MINUTES: int = 30
 
+    # Logging Format ("text" or "json")
+    LOG_FORMAT: str = "text"
+
     # JWT & Security Configuration
     SECRET_KEY: str = "huce-kms-super-secret-key-change-in-production-2026"
     ALGORITHM: str = "HS256"
