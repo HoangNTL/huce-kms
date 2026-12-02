@@ -48,9 +48,9 @@ function renderStatusBadge(statusStr?: string, completed?: number, total?: numbe
     return (
       <Badge
         variant="outline"
-        className="inline-flex items-center gap-1.5 text-blue-700 bg-blue-50 border-blue-200 font-medium"
+        className="inline-flex items-center gap-1.5 border-blue-200 bg-blue-50 font-medium text-blue-700 dark:border-blue-800/70 dark:bg-blue-950/50 dark:text-blue-300"
       >
-        <span className="h-1.5 w-1.5 rounded-full bg-blue-600" />
+        <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
         <span>Đang chạy ({completed ?? 0}/{total ?? 0})</span>
       </Badge>
     )
@@ -59,7 +59,7 @@ function renderStatusBadge(statusStr?: string, completed?: number, total?: numbe
     return (
       <Badge
         variant="outline"
-        className="text-slate-600 bg-slate-100 border-slate-200 font-medium"
+        className="border-border bg-muted font-medium text-muted-foreground"
       >
         Đã hủy
       </Badge>
@@ -69,7 +69,7 @@ function renderStatusBadge(statusStr?: string, completed?: number, total?: numbe
     return (
       <Badge
         variant="outline"
-        className="text-amber-700 bg-amber-50 border-amber-200 font-medium"
+        className="border-amber-200 bg-amber-50 font-medium text-amber-700 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300"
       >
         Bị gián đoạn
       </Badge>
@@ -79,7 +79,7 @@ function renderStatusBadge(statusStr?: string, completed?: number, total?: numbe
     return (
       <Badge
         variant="outline"
-        className="text-rose-700 bg-rose-50 border-rose-200 font-medium"
+        className="border-rose-200 bg-rose-50 font-medium text-rose-700 dark:border-rose-800/70 dark:bg-rose-950/50 dark:text-rose-300"
       >
         Thất bại
       </Badge>
@@ -88,7 +88,7 @@ function renderStatusBadge(statusStr?: string, completed?: number, total?: numbe
   return (
     <Badge
       variant="outline"
-      className="text-emerald-700 bg-emerald-50 border-emerald-200 font-medium"
+      className="border-emerald-200 bg-emerald-50 font-medium text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300"
     >
       Hoàn thành
     </Badge>
@@ -175,20 +175,20 @@ export function SessionsTab() {
           <div className="overflow-x-auto">
             <Table className="table-fixed w-full">
               <TableHeader>
-                <TableRow className="border-b border-border/60 bg-slate-50/40 hover:bg-slate-50/40">
-                  <TableHead className="w-auto min-w-[200px] text-2xs font-semibold uppercase tracking-wider text-slate-400 pl-4">
+                <TableRow className="border-b border-border/60 bg-muted/40 hover:bg-muted/40">
+                  <TableHead className="w-auto min-w-[200px] pl-4 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
                     Mã phiên
                   </TableHead>
-                  <TableHead className="w-48 text-2xs font-semibold uppercase tracking-wider text-slate-400">
+                  <TableHead className="w-48 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
                     Thời gian bắt đầu
                   </TableHead>
-                  <TableHead className="w-36 text-center text-2xs font-semibold uppercase tracking-wider text-slate-400">
+                  <TableHead className="w-36 text-center text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
                     Trạng thái
                   </TableHead>
-                  <TableHead className="w-32 text-center text-2xs font-semibold uppercase tracking-wider text-slate-400">
+                  <TableHead className="w-32 text-center text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
                     Kết quả
                   </TableHead>
-                  <TableHead className="w-24 text-right text-2xs font-semibold uppercase tracking-wider text-slate-400 pr-4">
+                  <TableHead className="w-24 pr-4 text-right text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
                     Thao tác
                   </TableHead>
                 </TableRow>
@@ -198,11 +198,11 @@ export function SessionsTab() {
                   <TableRow>
                     <TableCell colSpan={5} className="py-10 text-center">
                       <Empty className="border-0 p-0">
-                        <EmptyMedia variant="icon" className="h-10 w-10 rounded-full bg-slate-100 text-slate-400">
+                        <EmptyMedia variant="icon" className="h-10 w-10 rounded-full bg-muted text-muted-foreground">
                           <History className="h-5 w-5" />
                         </EmptyMedia>
                         <EmptyHeader>
-                          <EmptyTitle className="text-sm font-medium text-slate-600">
+                          <EmptyTitle className="text-sm font-medium text-muted-foreground">
                             Chưa có phiên thu thập nào
                           </EmptyTitle>
                         </EmptyHeader>
@@ -221,7 +221,7 @@ export function SessionsTab() {
                     const isRunning = status === "in_progress" || status === "pending"
 
                     return (
-                      <TableRow key={idx} className="transition-colors hover:bg-slate-50/60">
+                      <TableRow key={idx} className="transition-colors hover:bg-muted/50">
                         {/* Column 1: Mã phiên */}
                         <TableCell className="w-auto min-w-[200px] py-2.5 pl-4">
                           <Link

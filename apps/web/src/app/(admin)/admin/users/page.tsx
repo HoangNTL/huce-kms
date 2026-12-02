@@ -280,7 +280,7 @@ export default function AdminUsersPage() {
                         className="transition-colors hover:bg-muted/50"
                       >
                         {/* Column STT */}
-                        <TableCell className="w-14 text-center text-xs font-medium text-slate-500">
+                        <TableCell className="w-14 text-center text-xs font-medium text-muted-foreground">
                           {stt}
                         </TableCell>
 
@@ -290,24 +290,24 @@ export default function AdminUsersPage() {
                         </TableCell>
 
                         {/* Column Tên đăng nhập */}
-                        <TableCell className="text-xs font-medium text-slate-600">
+                        <TableCell className="text-xs font-medium text-body">
                           {user.username}
                         </TableCell>
 
                         {/* Column Email */}
-                        <TableCell className="text-xs text-slate-500 font-normal">
+                        <TableCell className="text-xs font-normal text-muted-foreground">
                           {user.email}
                         </TableCell>
 
                         {/* Column Vai trò: Vietnamese Pill Badges with Pastel Colors */}
                         <TableCell>
                           {isAdmin ? (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-violet-200/80 bg-violet-50 px-2.5 py-0.5 text-xs font-medium text-violet-700 shadow-2xs">
+                            <span className="inline-flex items-center gap-1 rounded-full border border-violet-200/80 bg-violet-50 px-2.5 py-0.5 text-xs font-medium text-violet-700 shadow-2xs dark:border-violet-800/70 dark:bg-violet-950/50 dark:text-violet-300">
                               <ShieldCheck className="h-3.5 w-3.5" />
                               Quản trị viên
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-sky-200/80 bg-sky-50 px-2.5 py-0.5 text-xs font-medium text-sky-700 shadow-2xs">
+                            <span className="inline-flex items-center gap-1 rounded-full border border-sky-200/80 bg-sky-50 px-2.5 py-0.5 text-xs font-medium text-sky-700 shadow-2xs dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300">
                               <UserIcon className="h-3.5 w-3.5" />
                               Người dùng
                             </span>
@@ -317,12 +317,12 @@ export default function AdminUsersPage() {
                         {/* Column Trạng thái: Pill Badges with Pulse Indicator */}
                         <TableCell>
                           {isActive ? (
-                            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 shadow-2xs">
+                            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 shadow-2xs dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300">
                               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
                               Đang hoạt động
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-200/80 bg-rose-50 px-2.5 py-0.5 text-xs font-medium text-rose-700 shadow-2xs">
+                            <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-200/80 bg-rose-50 px-2.5 py-0.5 text-xs font-medium text-rose-700 shadow-2xs dark:border-rose-800/70 dark:bg-rose-950/50 dark:text-rose-300">
                               <span className="h-1.5 w-1.5 rounded-full bg-rose-500"></span>
                               Đã khóa
                             </span>
@@ -339,8 +339,8 @@ export default function AdminUsersPage() {
                             aria-label={isActive ? "Khóa tài khoản" : "Mở khóa tài khoản"}
                             className={`h-7 w-7 rounded-lg transition-colors ${
                               isActive
-                                ? "text-rose-500 hover:bg-rose-50 hover:text-rose-600"
-                                : "text-emerald-600 hover:bg-emerald-50 hover:text-emerald-700"
+                                ? "text-rose-500 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
+                                : "text-emerald-600 hover:bg-emerald-50 hover:text-emerald-700 dark:text-emerald-400 dark:hover:bg-emerald-950/50 dark:hover:text-emerald-300"
                             }`}
                           >
                             {isActive ? (

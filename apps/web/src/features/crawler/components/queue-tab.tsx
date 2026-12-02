@@ -411,7 +411,7 @@ export function QueueTab({ categories, onCompleted }: QueueTabProps) {
                 size="sm"
                 onClick={handleClearQueue}
                 disabled={isClearingQueue || isStartingQueue || isSessionRunning}
-                className="h-8 px-3 text-xs text-slate-600 hover:text-rose-600 hover:bg-rose-50 hover:border-rose-200 border-border/80 rounded-lg gap-1.5"
+                className="h-8 gap-1.5 rounded-lg border-border/80 px-3 text-xs text-body hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 dark:hover:border-rose-800/70 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 <span>Xóa hàng đợi</span>
@@ -440,11 +440,11 @@ export function QueueTab({ categories, onCompleted }: QueueTabProps) {
           <div className="overflow-x-auto">
             <Table className="table-fixed w-full">
               <TableHeader>
-                <TableRow className="border-b border-border/60 bg-slate-50/40 hover:bg-slate-50/40">
-                  <TableHead className="text-2xs font-semibold uppercase tracking-wider text-slate-400 pl-4">
+                <TableRow className="border-b border-border/60 bg-muted/40 hover:bg-muted/40">
+                  <TableHead className="pl-4 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
                     Địa chỉ liên kết
                   </TableHead>
-                  <TableHead className="w-20 text-center text-2xs font-semibold uppercase tracking-wider text-slate-400 pr-4">
+                  <TableHead className="w-20 pr-4 text-center text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
                     Thao tác
                   </TableHead>
                 </TableRow>
@@ -454,11 +454,11 @@ export function QueueTab({ categories, onCompleted }: QueueTabProps) {
                   <TableRow>
                     <TableCell colSpan={2} className="py-10 text-center">
                       <Empty className="border-0 p-0">
-                        <EmptyMedia variant="icon" className="h-10 w-10 rounded-full bg-slate-100 text-slate-400">
+                        <EmptyMedia variant="icon" className="h-10 w-10 rounded-full bg-muted text-muted-foreground">
                           <ListTree className="h-5 w-5" />
                         </EmptyMedia>
                         <EmptyHeader>
-                          <EmptyTitle className="text-sm font-medium text-slate-600">
+                          <EmptyTitle className="text-sm font-medium text-muted-foreground">
                             Hàng đợi hiện đang trống
                           </EmptyTitle>
                         </EmptyHeader>

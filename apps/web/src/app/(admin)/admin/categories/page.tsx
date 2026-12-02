@@ -358,7 +358,7 @@ export default function AdminCategoriesPage() {
                               variant="ghost"
                               size="icon-sm"
                               onClick={() => setDeleteTarget(cat)}
-                              className="h-7 w-7 rounded-lg text-rose-500 hover:bg-rose-50 hover:text-rose-600"
+                              className="h-7 w-7 rounded-lg text-rose-500 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
                               title="Xóa danh mục"
                               aria-label="Xóa danh mục"
                             >
@@ -403,7 +403,7 @@ export default function AdminCategoriesPage() {
 
           <form id="create-category-form" onSubmit={handleCreateCategory} className="space-y-4 py-2">
             <div className="space-y-1.5">
-              <Label htmlFor="create-name" className="text-xs font-semibold text-slate-700">
+              <Label htmlFor="create-name" className="text-xs font-semibold text-heading">
                 Tên danh mục <span className="text-destructive">*</span>
               </Label>
               <Input
@@ -418,7 +418,7 @@ export default function AdminCategoriesPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="create-slug" className="text-xs font-semibold text-slate-700">
+              <Label htmlFor="create-slug" className="text-xs font-semibold text-heading">
                 Đường dẫn
               </Label>
               <Input
@@ -432,7 +432,7 @@ export default function AdminCategoriesPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="create-desc" className="text-xs font-semibold text-slate-700">
+              <Label htmlFor="create-desc" className="text-xs font-semibold text-heading">
                 Mô tả danh mục
               </Label>
               <Textarea
@@ -485,7 +485,7 @@ export default function AdminCategoriesPage() {
 
           <form id="edit-category-form" onSubmit={handleUpdateCategory} className="space-y-4 py-2">
             <div className="space-y-1.5">
-              <Label htmlFor="edit-name" className="text-xs font-semibold text-slate-700">
+              <Label htmlFor="edit-name" className="text-xs font-semibold text-heading">
                 Tên danh mục <span className="text-destructive">*</span>
               </Label>
               <Input
@@ -499,7 +499,7 @@ export default function AdminCategoriesPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="edit-slug" className="text-xs font-semibold text-slate-700">
+              <Label htmlFor="edit-slug" className="text-xs font-semibold text-heading">
                 Đường dẫn
               </Label>
               <Input
@@ -512,7 +512,7 @@ export default function AdminCategoriesPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="edit-desc" className="text-xs font-semibold text-slate-700">
+              <Label htmlFor="edit-desc" className="text-xs font-semibold text-heading">
                 Mô tả danh mục
               </Label>
               <Textarea
