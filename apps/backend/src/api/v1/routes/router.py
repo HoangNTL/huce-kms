@@ -1,6 +1,16 @@
 from fastapi import APIRouter
 
-from api.v1.routes import admin, auth, categories, chat, crawler, dashboard, documents, rag, users
+from api.v1.routes import (
+    admin,
+    auth,
+    categories,
+    chat,
+    crawler,
+    dashboard,
+    documents,
+    rag,
+    users,
+)
 
 api_router = APIRouter()
 
