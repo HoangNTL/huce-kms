@@ -526,7 +526,7 @@ export default function SessionDetailPage({ params }: SessionDetailPageProps) {
                     className={`cursor-pointer rounded-xl border p-3 transition-all ${
                       isSelected
                         ? "border-brand-primary bg-brand-primary/5 shadow-xs ring-1 ring-brand-primary/30"
-                        : "border-border/70 bg-surface hover:border-slate-300 hover:bg-slate-50/50"
+                        : "border-border/70 bg-surface hover:border-border hover:bg-muted/40"
                     }`}
                   >
                     <div className="space-y-1.5">
@@ -681,7 +681,7 @@ export default function SessionDetailPage({ params }: SessionDetailPageProps) {
                   {/* Tab 1: Markdown Content */}
                   <TabsContent value="markdown" className="w-full">
                     {selectedItem.markdown_content ? (
-                      <div className="rounded-xl border border-border bg-slate-50/50 p-4 max-h-[550px] overflow-y-auto">
+                      <div className="rounded-xl border border-border bg-muted/40 p-4 max-h-[550px] overflow-y-auto">
                         <pre className="font-mono text-xs leading-relaxed text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words">
                           {cleanMarkdownBody(selectedItem.markdown_content)}
                         </pre>
@@ -783,7 +783,7 @@ export default function SessionDetailPage({ params }: SessionDetailPageProps) {
                                   </div>
                                 </div>
                               ) : (
-                                <div className="h-40 bg-slate-50 rounded-lg flex items-center justify-center text-xs text-muted">
+                                <div className="h-40 bg-muted/50 rounded-lg flex items-center justify-center text-xs text-muted">
                                   Không thể tải ảnh
                                 </div>
                               )}

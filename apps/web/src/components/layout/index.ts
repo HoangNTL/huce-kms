@@ -1,5 +1,6 @@
 export * from "./app-header"
 export * from "./app-sidebar"
 export * from "./brand-logo"
+export * from "./theme-toggle"
 export * from "./user-dropdown-menu"
 export * from "./auth-guard"

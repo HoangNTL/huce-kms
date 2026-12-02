@@ -223,7 +223,7 @@ export default function AdminUsersPage() {
           <div className="overflow-x-auto">
             <Table>
               <TableHeader>
-                <TableRow className="border-b border-border/60 bg-slate-50/40 hover:bg-slate-50/40">
+                <TableRow className="border-b border-border/60 bg-muted/40 hover:bg-muted/40">
                   <TableHead className="w-14 text-center text-2xs font-semibold uppercase tracking-wider text-slate-400">
                     STT
                   </TableHead>
@@ -277,7 +277,7 @@ export default function AdminUsersPage() {
                     return (
                       <TableRow
                         key={String(user.id)}
-                        className="transition-colors hover:bg-slate-50/60"
+                        className="transition-colors hover:bg-muted/50"
                       >
                         {/* Column STT */}
                         <TableCell className="w-14 text-center text-xs font-medium text-slate-500">
@@ -285,7 +285,7 @@ export default function AdminUsersPage() {
                         </TableCell>
 
                         {/* Column Họ và tên */}
-                        <TableCell className="text-xs font-semibold text-slate-900">
+                        <TableCell className="text-xs font-semibold text-heading">
                           {fullName}
                         </TableCell>
 

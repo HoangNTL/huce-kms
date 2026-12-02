@@ -63,7 +63,7 @@ function ChunkItem({ chunk, index }: { chunk: DocumentChunk; index: number }) {
       </div>
 
       {chunk.context && (
-        <div className="mb-2 rounded-md bg-slate-50 px-2.5 py-1 text-2xs font-medium text-slate-600 border border-slate-200/70">
+        <div className="mb-2 rounded-md border border-border bg-muted/60 px-2.5 py-1 text-2xs font-medium text-muted-foreground">
           {chunk.context}
         </div>
       )}
@@ -565,7 +565,7 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
                   <TabsList className="bg-slate-100 dark:bg-slate-800 p-1 rounded-lg">
                     <TabsTrigger
                       value="chunks"
-                      className="text-xs px-3 py-1 font-medium data-[state=active]:bg-white data-[state=active]:text-heading data-[state=active]:shadow-2xs"
+                      className="text-xs px-3 py-1 font-medium data-[state=active]:bg-surface data-[state=active]:text-heading data-[state=active]:shadow-2xs"
                     >
                       Danh sách Chunks ({allChunks.length})
                     </TabsTrigger>
@@ -573,7 +573,7 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
                     {doc.file_type === "md" && (
                       <TabsTrigger
                         value="preview"
-                        className="text-xs px-3 py-1 font-medium data-[state=active]:bg-white data-[state=active]:text-heading data-[state=active]:shadow-2xs"
+                        className="text-xs px-3 py-1 font-medium data-[state=active]:bg-surface data-[state=active]:text-heading data-[state=active]:shadow-2xs"
                       >
                         Nội dung văn bản
                       </TabsTrigger>
@@ -582,7 +582,7 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
                     {totalAttachments > 0 && (
                       <TabsTrigger
                         value="attachments"
-                        className="text-xs px-3 py-1 font-medium data-[state=active]:bg-white data-[state=active]:text-heading data-[state=active]:shadow-2xs"
+                        className="text-xs px-3 py-1 font-medium data-[state=active]:bg-surface data-[state=active]:text-heading data-[state=active]:shadow-2xs"
                       >
                         Tệp đính kèm ({totalAttachments})
                       </TabsTrigger>

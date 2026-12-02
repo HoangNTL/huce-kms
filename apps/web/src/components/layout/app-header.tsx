@@ -15,6 +15,7 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb"
 import { BrandLogo } from "@/components/layout/brand-logo"
+import { ThemeToggle } from "@/components/layout/theme-toggle"
 import { UserDropdownMenu } from "@/components/layout/user-dropdown-menu"
 import { useSidebarStore } from "@/stores/use-sidebar-store"
 import { useChatStore } from "@/stores/use-chat-store"
@@ -127,8 +128,9 @@ export function AppHeader() {
         </div>
       )}
 
-      {/* Right: User Identity & Account Menu */}
-      <div className="flex items-center gap-3">
+      {/* Right: Theme Switch & User Account Menu */}
+      <div className="flex items-center gap-2">
+        <ThemeToggle />
         <UserDropdownMenu context={isAdminContext ? "admin" : "user"} />
       </div>
     </header>
