@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.constants.enums import CrawlSessionStatus
 from api.core.config import settings
 from api.core.database import async_session_factory
+from api.core.logging import LOGS_DIR
 from api.models.crawl_session import CrawlSession, CrawlSessionItem
 from api.models.refresh_token import RefreshToken
 
@@ -338,7 +339,7 @@ async def run_housekeeping(
 ) -> HousekeepingReport:
     """Execute all housekeeping checks (and deletions only when `apply=True`)."""
     effective_crawler_dir = crawler_data_dir or settings.CRAWLER_DATA_DIR
-    effective_logs_dir = logs_dir or (settings.BACKEND_DIR / "logs")
+    effective_logs_dir = logs_dir or LOGS_DIR
 
     matched_tokens, deleted_tokens = await clean_refresh_tokens(
         session=session,

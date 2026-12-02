@@ -288,3 +288,35 @@ def test_inspect_logs_dir_handles_missing_directory(tmp_path: Path) -> None:
     assert report.exists is False
     assert report.total_files == 0
     assert report.rotated_files == 0
+
+
+@pytest.mark.asyncio
+async def test_run_housekeeping_default_paths_without_passing_logs_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ensure the default branch (logs_dir=None, crawler_data_dir=None) resolves without AttributeError."""
+    import scripts.housekeeping as housekeeping_mod
+
+    fake_crawler_dir = tmp_path / "crawled"
+    fake_crawler_dir.mkdir()
+    fake_logs_dir = tmp_path / "logs"
+    fake_logs_dir.mkdir()
+    (fake_logs_dir / "app.log").write_text("ok\n", encoding="utf-8")
+
+    monkeypatch.setattr(housekeeping_mod.settings, "CRAWLER_DATA_DIR", fake_crawler_dir)
+    monkeypatch.setattr(housekeeping_mod, "LOGS_DIR", fake_logs_dir)
+
+    session = _make_mock_session(matched_tokens=0, session_rows=[], item_rows=[])
+    sessions_res = MagicMock()
+    sessions_res.all.return_value = []
+    items_res = MagicMock()
+    items_res.all.return_value = []
+    session._side_effects.extend([sessions_res, items_res])
+
+    # Explicitly omit crawler_data_dir and logs_dir to exercise the default branch
+    report = await run_housekeeping(session=session, apply=False)
+
+    assert report.mode == "dry-run"
+    assert report.logs.exists is True
+    assert report.logs.logs_dir == str(fake_logs_dir.resolve())
+    assert report.logs.total_files == 1

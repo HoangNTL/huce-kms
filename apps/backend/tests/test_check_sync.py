@@ -162,3 +162,36 @@ async def test_fix_orphan_vectors_requires_confirmation() -> None:
     )
     assert deleted_confirmed == 1
     store.delete_by_document_id.assert_awaited_once_with(orphans[0].document_id)
+
+
+@pytest.mark.asyncio
+async def test_run_cli_uses_default_settings_collection_name(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Exercise run_cli default settings branch (settings.QDRANT_COLLECTION_NAME)."""
+    import scripts.check_sync as check_sync_mod
+
+    session = _mock_session_with_rows([])
+    session_cm = MagicMock()
+    session_cm.__aenter__ = AsyncMock(return_value=session)
+    session_cm.__aexit__ = AsyncMock(return_value=False)
+
+    captured_collection: list[str] = []
+
+    def _fake_vector_store(collection_name: str):
+        captured_collection.append(collection_name)
+        store = _mock_vector_store(points_count=0, scroll_pages=[([], None)], collection_name=collection_name)
+        store.close = AsyncMock()
+        return store
+
+    monkeypatch.setattr(check_sync_mod, "async_session_factory", lambda: session_cm)
+    monkeypatch.setattr(check_sync_mod, "QdrantVectorStore", _fake_vector_store)
+
+    args = check_sync_mod.build_parser().parse_args(["--json"])
+    exit_code = await check_sync_mod.run_cli(args)
+
+    assert exit_code == 0
+    assert captured_collection == [check_sync_mod.settings.QDRANT_COLLECTION_NAME]
+    out = capsys.readouterr().out
+    assert check_sync_mod.settings.QDRANT_COLLECTION_NAME in out
