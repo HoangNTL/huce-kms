@@ -1,10 +1,11 @@
 from pathlib import Path as FilePath
 from typing import Annotated
 from uuid import UUID
-from fastapi import APIRouter, Depends, File, Form, Path, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Path, Query, Request, Response, UploadFile, status
 from fastapi.responses import RedirectResponse
 
 from api.constants.enums import get_content_type_for_filename
+from api.core.audit import write_audit_log
 from api.core.dependencies import AdminUserDep, DatabaseDep, PaginationDep
 from api.core.exceptions import BadRequestException, EntityNotFoundException
 from api.repositories.category import CategoryRepository
@@ -56,6 +57,7 @@ DocumentServiceDep = Annotated[DocumentService, Depends(get_document_service)]
     summary="Upload a document and queue background RAG indexing (Admin only)",
 )
 async def upload_document(
+    request: Request,
     admin_user: AdminUserDep,
     db: DatabaseDep,
     service: DocumentServiceDep,
@@ -76,6 +78,20 @@ async def upload_document(
         created_by_id=admin_user.id,
         chunk_strategy=chunk_strategy,
         run_in_background=True,
+    )
+    await write_audit_log(
+        db,
+        action="document.upload",
+        user_id=admin_user.id,
+        target_type="document",
+        target_id=document.id,
+        extra={
+            "file_name": file_name,
+            "title": doc_title,
+            "chunk_strategy": chunk_strategy,
+            "file_size": len(file_bytes),
+        },
+        request=request,
     )
     await db.commit()
     schedule_document_indexing(document_id=document.id, chunk_strategy=chunk_strategy)
@@ -179,12 +195,24 @@ async def get_document(
     summary="Update document title or category metadata (Admin only)",
 )
 async def update_document(
+    request: Request,
     document_id: Annotated[UUID, Path(description="Document unique identifier")],
     payload: DocumentUpdate,
     admin_user: AdminUserDep,
+    db: DatabaseDep,
     service: DocumentServiceDep,
 ):
     updated = await service.update_document(document_id, payload)
+    if payload.is_deprecated is not None:
+        await write_audit_log(
+            db,
+            action="document.deprecate",
+            user_id=admin_user.id,
+            target_type="document",
+            target_id=document_id,
+            extra={"is_deprecated": payload.is_deprecated},
+            request=request,
+        )
     return BaseResponse(
         message="Document updated successfully.",
         data=updated,
@@ -198,6 +226,7 @@ async def update_document(
     summary="Queue background processing or re-indexing for a document (Admin only)",
 )
 async def process_document(
+    request: Request,
     document_id: Annotated[UUID, Path(description="Document unique identifier")],
     admin_user: AdminUserDep,
     db: DatabaseDep,
@@ -208,6 +237,15 @@ async def process_document(
     ),
 ):
     queued = await service.process_document(document_id, run_in_background=True, force_ocr=force_ocr)
+    await write_audit_log(
+        db,
+        action="document.reindex",
+        user_id=admin_user.id,
+        target_type="document",
+        target_id=document_id,
+        extra={"force_ocr": force_ocr},
+        request=request,
+    )
     await db.commit()
     schedule_document_indexing(document_id=document_id, force_ocr=force_ocr)
     return BaseResponse(
@@ -265,11 +303,21 @@ async def download_document(
     summary="Delete a document, its chunks, vector embeddings, and physical file (Admin only)",
 )
 async def delete_document(
+    request: Request,
     document_id: Annotated[UUID, Path(description="Document unique identifier")],
     admin_user: AdminUserDep,
+    db: DatabaseDep,
     service: DocumentServiceDep,
 ):
     await service.delete_document(document_id)
+    await write_audit_log(
+        db,
+        action="document.delete",
+        user_id=admin_user.id,
+        target_type="document",
+        target_id=document_id,
+        request=request,
+    )
     return BaseResponse(
         message="Document and all associated vector embeddings deleted successfully.",
         data=None,

@@ -1,8 +1,10 @@
 from typing import Annotated
 from fastapi import APIRouter, Cookie, Depends, Request, Response, status
 
+from api.core.audit import write_audit_log
 from api.core.config import settings
 from api.core.dependencies import CurrentUserDep, DatabaseDep
+from api.core.exceptions import ForbiddenException, UnauthorizedException
 from api.repositories.refresh_token import RefreshTokenRepository
 from api.repositories.user import UserRepository
 from api.schemas.common import BaseResponse
@@ -88,11 +90,22 @@ async def login(
     user_agent = request.headers.get("user-agent")
     client_ip = request.client.host if request.client else None
 
-    user, access_token, refresh_token = await service.login(
-        payload=payload,
-        user_agent=user_agent,
-        ip_address=client_ip,
-    )
+    try:
+        user, access_token, refresh_token = await service.login(
+            payload=payload,
+            user_agent=user_agent,
+            ip_address=client_ip,
+        )
+    except (UnauthorizedException, ForbiddenException) as exc:
+        await write_audit_log(
+            None,
+            action="auth.login_failed",
+            target_type="user",
+            target_id=payload.username,
+            extra={"reason": exc.code},
+            request=request,
+        )
+        raise
 
     # 1. Set secure HTTP-only cookie on the response
     set_refresh_token_cookie(response, refresh_token)

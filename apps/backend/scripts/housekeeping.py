@@ -35,6 +35,7 @@ from api.constants.enums import CrawlSessionStatus
 from api.core.config import settings
 from api.core.database import async_session_factory
 from api.core.logging import LOGS_DIR
+from api.models.audit_log import AuditLog
 from api.models.crawl_session import CrawlSession, CrawlSessionItem
 from api.models.refresh_token import RefreshToken
 
@@ -42,6 +43,7 @@ logger = logging.getLogger("huce_kms.scripts.housekeeping")
 
 DEFAULT_TOKEN_GRACE_DAYS = 7
 DEFAULT_CRAWL_DAYS = 14
+DEFAULT_AUDIT_DAYS = 0
 PROTECTED_SESSION_STATUSES = frozenset(
     {
         CrawlSessionStatus.PENDING,
@@ -73,8 +75,11 @@ class HousekeepingReport:
     mode: str  # "dry-run" | "apply"
     token_grace_days: int
     crawl_days: int
+    audit_days: int = DEFAULT_AUDIT_DAYS
     refresh_tokens_matched: int = 0
     refresh_tokens_deleted: int = 0
+    audit_logs_matched: int = 0
+    audit_logs_deleted: int = 0
     crawl_dirs_matched: list[TargetDirInfo] = field(default_factory=list)
     crawl_dirs_deleted: int = 0
     crawl_files_reclaimed: int = 0
@@ -327,12 +332,44 @@ def delete_target_dirs(
     return dirs_deleted, files_reclaimed, bytes_reclaimed
 
 
+async def clean_audit_logs(
+    session: AsyncSession,
+    *,
+    audit_days: int,
+    apply: bool,
+    now: datetime | None = None,
+) -> tuple[int, int]:
+    """Count (and optionally delete) audit_logs rows older than `audit_days`.
+
+    When `audit_days <= 0`, deletion is disabled and (0, 0) is returned without querying DB.
+    """
+    if audit_days <= 0:
+        return 0, 0
+
+    current_time = now or datetime.now(UTC)
+    cutoff = current_time - timedelta(days=audit_days)
+    condition = AuditLog.created_at < cutoff
+
+    count_stmt = select(func.count(AuditLog.id)).where(condition)
+    matched = int((await session.execute(count_stmt)).scalar_one() or 0)
+
+    if not apply or matched == 0:
+        return matched, 0
+
+    del_stmt = delete(AuditLog).where(condition)
+    result = await session.execute(del_stmt)
+    await session.commit()
+    deleted = int(getattr(result, "rowcount", matched) or 0)
+    return matched, deleted
+
+
 async def run_housekeeping(
     session: AsyncSession,
     *,
     apply: bool = False,
     token_grace_days: int = DEFAULT_TOKEN_GRACE_DAYS,
     crawl_days: int = DEFAULT_CRAWL_DAYS,
+    audit_days: int = DEFAULT_AUDIT_DAYS,
     crawler_data_dir: Path | None = None,
     logs_dir: Path | None = None,
     now: datetime | None = None,
@@ -344,6 +381,13 @@ async def run_housekeeping(
     matched_tokens, deleted_tokens = await clean_refresh_tokens(
         session=session,
         token_grace_days=token_grace_days,
+        apply=apply,
+        now=now,
+    )
+
+    matched_audits, deleted_audits = await clean_audit_logs(
+        session=session,
+        audit_days=audit_days,
         apply=apply,
         now=now,
     )
@@ -371,8 +415,11 @@ async def run_housekeeping(
         mode="apply" if apply else "dry-run",
         token_grace_days=token_grace_days,
         crawl_days=crawl_days,
+        audit_days=audit_days,
         refresh_tokens_matched=matched_tokens,
         refresh_tokens_deleted=deleted_tokens,
+        audit_logs_matched=matched_audits,
+        audit_logs_deleted=deleted_audits,
         crawl_dirs_matched=crawl_targets,
         crawl_dirs_deleted=dirs_deleted,
         crawl_files_reclaimed=files_reclaimed,
@@ -422,6 +469,10 @@ def format_housekeeping_report(report: HousekeepingReport) -> str:
             f"   - Exists                         : {report.logs.exists}",
             f"   - Total files / rotated files    : {report.logs.total_files} / {report.logs.rotated_files}",
             f"   - Total size                     : {_fmt_bytes(report.logs.total_bytes)}",
+            "",
+            f"4. audit_logs (retention={report.audit_days}d; 0 = disabled):",
+            f"   - Matched old audit logs         : {report.audit_logs_matched}",
+            f"   - {action_verb:<30}: {report.audit_logs_deleted if report.mode == 'apply' else report.audit_logs_matched}",
         ]
     )
     return "\n".join(lines)
@@ -429,7 +480,7 @@ def format_housekeeping_report(report: HousekeepingReport) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Lightweight housekeeping for refresh_tokens, ingested crawl artifacts, and log usage."
+        description="Lightweight housekeeping for refresh_tokens, ingested crawl artifacts, audit_logs, and log usage."
     )
     parser.add_argument(
         "--apply",
@@ -449,6 +500,12 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Minimum age in days for ingested crawl artifacts to be cleaned (default: {DEFAULT_CRAWL_DAYS}).",
     )
     parser.add_argument(
+        "--audit-days",
+        type=int,
+        default=DEFAULT_AUDIT_DAYS,
+        help=f"Delete audit_logs older than N days when > 0 (default: {DEFAULT_AUDIT_DAYS} = keep all).",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
@@ -464,6 +521,7 @@ async def run_cli(args: argparse.Namespace) -> int:
             apply=args.apply,
             token_grace_days=args.token_grace_days,
             crawl_days=args.crawl_days,
+            audit_days=args.audit_days,
         )
 
     if args.as_json:

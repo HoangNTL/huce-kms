@@ -1,7 +1,8 @@
 from typing import Annotated, Any
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import FileResponse
 
+from api.core.audit import write_audit_log
 from api.core.dependencies import AdminUserDep, DatabaseDep
 from api.repositories.category import CategoryRepository
 from api.repositories.crawl_session import CrawlSessionRepository
@@ -116,11 +117,21 @@ async def get_crawl_queue(
     summary="Approve discovered URLs into the approved execution queue (Admin only)",
 )
 async def approve_queue_urls(
+    request: Request,
     payload: ApproveQueueRequest,
     admin: AdminUserDep,
+    db: DatabaseDep,
     service: CrawlerServiceDep,
 ) -> BaseResponse[dict[str, Any]]:
     data = service.approve_queue_urls(payload=payload)
+    await write_audit_log(
+        db,
+        action="crawler.approve",
+        user_id=admin.id,
+        target_type="crawl_queue",
+        extra={"total_approved": data.get("total_approved")},
+        request=request,
+    )
     return BaseResponse(
         code="QUEUE_APPROVED",
         message=f"Approved {data['total_approved']} URLs for crawling.",
@@ -135,11 +146,22 @@ async def approve_queue_urls(
     summary="Start crawling all approved URLs asynchronously in background (Admin only)",
 )
 async def start_crawling_queue(
+    request: Request,
     payload: StartQueueRequest,
     admin: AdminUserDep,
+    db: DatabaseDep,
     service: CrawlerServiceDep,
 ) -> BaseResponse[dict[str, Any]]:
     response_dto = await service.start_crawling_queue(payload=payload, created_by_id=admin.id)
+    await write_audit_log(
+        db,
+        action="crawler.start",
+        user_id=admin.id,
+        target_type="crawl_session",
+        target_id=response_dto.session_id,
+        extra={"total_urls": response_dto.total_urls, "auto_ingest": payload.auto_ingest},
+        request=request,
+    )
     return BaseResponse(
         code="QUEUE_CRAWL_STARTED",
         message=f"Đã bắt đầu phiên thu thập ngầm cho {response_dto.total_urls} liên kết.",
@@ -208,11 +230,22 @@ async def ingest_crawl_artifacts(
     summary="Cancel an active crawl session (Admin only)",
 )
 async def cancel_crawl_session(
+    request: Request,
     session_id: str,
     admin: AdminUserDep,
+    db: DatabaseDep,
     service: CrawlerServiceDep,
 ) -> BaseResponse[dict[str, Any]]:
     code, message, data = await service.cancel_session(session_id)
+    await write_audit_log(
+        db,
+        action="crawler.stop",
+        user_id=admin.id,
+        target_type="crawl_session",
+        target_id=session_id,
+        extra={"result_code": code},
+        request=request,
+    )
     return BaseResponse(code=code, message=message, data=data)
 
 
