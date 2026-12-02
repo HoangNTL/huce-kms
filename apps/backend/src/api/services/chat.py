@@ -154,6 +154,10 @@ class ChatService:
         user_content: str,
         assistant_content: str,
         citations: list[dict[str, Any]] | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        prompt_tokens: int | None = None,
+        completion_tokens: int | None = None,
     ) -> tuple[ChatConversation, ChatMessage, ChatMessage]:
         """Persist a user+assistant turn into an owned conversation and auto-title on first turn."""
         conv = await self.get_conversation(conversation_id, user_id)
@@ -178,6 +182,10 @@ class ChatService:
                     role="assistant",
                     content=assistant_content,
                     citations=citations or [],
+                    provider=provider,
+                    model=model,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
                     created_at=assistant_ts,
                     updated_at=assistant_ts,
                 )

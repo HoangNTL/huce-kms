@@ -65,6 +65,7 @@ class StreamToken(BaseModel):
     provider: str
     model: str
     is_final: bool = False
+    usage: dict[str, int] | None = None
 
 
 class EmbeddingResult(BaseModel):

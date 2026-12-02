@@ -15,6 +15,24 @@ from api.services.ai.schemas.ai import (
 logger = logging.getLogger("huce_kms.ai.gemini")
 
 
+def extract_gemini_usage(response_or_chunk: object) -> dict[str, int]:
+    """Extract token usage counts from a Gemini response/chunk without estimating."""
+    meta = getattr(response_or_chunk, "usage_metadata", None)
+    if meta is None:
+        return {}
+    usage: dict[str, int] = {}
+    prompt_tokens = getattr(meta, "prompt_token_count", None)
+    completion_tokens = getattr(meta, "candidates_token_count", None)
+    total_tokens = getattr(meta, "total_token_count", None)
+    if isinstance(prompt_tokens, int) and not isinstance(prompt_tokens, bool):
+        usage["prompt_tokens"] = prompt_tokens
+    if isinstance(completion_tokens, int) and not isinstance(completion_tokens, bool):
+        usage["completion_tokens"] = completion_tokens
+    if isinstance(total_tokens, int) and not isinstance(total_tokens, bool):
+        usage["total_tokens"] = total_tokens
+    return usage
+
+
 class GeminiGenerationProvider(BaseGenerationProvider):
     """Google Gemini generation adapter using google-genai SDK."""
 
@@ -61,6 +79,7 @@ class GeminiGenerationProvider(BaseGenerationProvider):
                 provider=self.provider_name,
                 model=model,
                 finish_reason="stop",
+                usage=extract_gemini_usage(response),
             )
         except Exception as exc:
             classified = ErrorClassifier.classify(self.provider_name, exc, model=model)
@@ -84,7 +103,11 @@ class GeminiGenerationProvider(BaseGenerationProvider):
                 config=config,
             )
 
+            last_usage: dict[str, int] = {}
             async for chunk in stream:
+                chunk_usage = extract_gemini_usage(chunk)
+                if chunk_usage:
+                    last_usage = chunk_usage
                 if chunk.text:
                     yield StreamToken(
                         content=chunk.text,
@@ -98,6 +121,7 @@ class GeminiGenerationProvider(BaseGenerationProvider):
                 provider=self.provider_name,
                 model=model,
                 is_final=True,
+                usage=last_usage or None,
             )
         except Exception as exc:
             classified = ErrorClassifier.classify(self.provider_name, exc, model=model)

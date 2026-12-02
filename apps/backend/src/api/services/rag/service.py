@@ -291,8 +291,10 @@ class RAGService:
                     len(sources),
                 )
 
+            prompt_tokens = (result.usage or {}).get("prompt_tokens")
+            completion_tokens = (result.usage or {}).get("completion_tokens")
             logger.info(
-                "RAG query completed | provider=%s model=%s retrieval_ms=%.1f gen_ms=%.1f chunks=%d(+%d) chars=%d cite_valid=%s",
+                "RAG query completed | provider=%s model=%s retrieval_ms=%.1f gen_ms=%.1f chunks=%d(+%d) chars=%d cite_valid=%s prompt_tokens=%s completion_tokens=%s",
                 result.provider,
                 result.model,
                 stats["retrieval_ms"],
@@ -301,6 +303,8 @@ class RAGService:
                 stats["expanded_chunks"],
                 stats["context_chars"],
                 citation_check.is_valid,
+                prompt_tokens if prompt_tokens is not None else "n/a",
+                completion_tokens if completion_tokens is not None else "n/a",
             )
 
             return RAGQueryResponse(
@@ -328,6 +332,10 @@ class RAGService:
         user_content: str,
         assistant_content: str,
         sources: list[CitationSource],
+        provider: str | None = None,
+        model: str | None = None,
+        prompt_tokens: int | None = None,
+        completion_tokens: int | None = None,
     ) -> dict[str, str] | None:
         """Persist a completed RAG turn to PostgreSQL in a short-lived session (safe for SSE)."""
         if not conversation_id or not user_id or not assistant_content.strip():
@@ -344,6 +352,10 @@ class RAGService:
                     user_content=user_content,
                     assistant_content=assistant_content,
                     citations=[s.model_dump(mode="json") for s in sources],
+                    provider=provider,
+                    model=model,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
                 )
                 await session.commit()
                 return {
@@ -418,20 +430,35 @@ class RAGService:
 
         t_gen = time.perf_counter()
         collected_tokens: list[str] = []
+        stream_provider: str | None = None
+        stream_model: str | None = None
+        stream_usage: dict[str, int] = {}
         try:
             async for token in self.generation_manager.generate_stream(gen_request):
+                if token.provider:
+                    stream_provider = token.provider
+                if token.model:
+                    stream_model = token.model
+                if token.usage:
+                    stream_usage = token.usage
                 if token.content:
                     collected_tokens.append(token.content)
                     payload = {"type": "token", "content": token.content}
                     yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
+            prompt_tokens = stream_usage.get("prompt_tokens")
+            completion_tokens = stream_usage.get("completion_tokens")
             logger.info(
-                "RAG stream completed | retrieval_ms=%.1f gen_ms=%.1f chunks=%d(+%d) chars=%d",
+                "RAG stream completed | provider=%s model=%s retrieval_ms=%.1f gen_ms=%.1f chunks=%d(+%d) chars=%d prompt_tokens=%s completion_tokens=%s",
+                stream_provider or "n/a",
+                stream_model or "n/a",
                 stats["retrieval_ms"],
                 (time.perf_counter() - t_gen) * 1000,
                 stats["raw_chunks"],
                 stats["expanded_chunks"],
                 stats["context_chars"],
+                prompt_tokens if prompt_tokens is not None else "n/a",
+                completion_tokens if completion_tokens is not None else "n/a",
             )
 
             sources_payload = {
@@ -449,6 +476,10 @@ class RAGService:
                     user_content=query,
                     assistant_content=citation_check.cleaned_answer,
                     sources=sources,
+                    provider=stream_provider,
+                    model=stream_model,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
                 )
                 if saved:
                     yield f"data: {json.dumps(saved, ensure_ascii=False)}\n\n"
