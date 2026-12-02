@@ -233,7 +233,7 @@ export function CitationList({
             title={`${cite.title}${shortSection ? ` — ${shortSection}` : ""}${pageLabel ? ` (${pageLabel})` : ""}`}
             className="group inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-background/80 px-2.5 py-1 text-left text-[11px] transition-colors hover:border-brand-primary/40 hover:bg-brand-primary/[0.04]"
           >
-            <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-brand-primary/10 text-[10px] font-semibold text-brand-primary group-hover:bg-brand-primary group-hover:text-white">
+            <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-brand-primary/10 text-[10px] font-semibold text-brand-primary group-hover:bg-brand-primary group-hover:text-white dark:bg-sky-950/70 dark:text-sky-300">
               {origIdx + 1}
             </span>
             <span className="max-w-[180px] truncate font-medium text-heading group-hover:text-brand-primary">

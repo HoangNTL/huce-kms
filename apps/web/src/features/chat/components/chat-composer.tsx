@@ -60,7 +60,7 @@ export function ChatComposer({
   return (
     <div
       className={cn(
-        "relative rounded-2xl border border-slate-200/90 bg-surface p-3 shadow-xs transition-all focus-within:border-brand-primary focus-within:ring-1 focus-within:ring-brand-primary",
+        "relative rounded-2xl border border-border bg-surface p-3 shadow-xs transition-all focus-within:border-brand-primary focus-within:ring-1 focus-within:ring-brand-primary",
         className
       )}
     >
@@ -73,19 +73,19 @@ export function ChatComposer({
         disabled={disabled}
         maxLength={MAX_QUERY_LENGTH}
         rows={2}
-        className="min-h-[50px] resize-none border-0 bg-transparent p-1 text-sm text-heading placeholder:text-slate-400 dark:placeholder:text-slate-500 focus-visible:ring-0 focus-visible:outline-none"
+        className="min-h-[50px] resize-none border-0 bg-transparent p-1 text-sm text-heading placeholder:text-muted-foreground/70 focus-visible:ring-0 focus-visible:outline-none dark:bg-transparent"
       />
       <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
         <div className="flex flex-wrap items-center gap-2.5">
           {categories && categories.length > 0 && onCategoryChange && (
             <label className="inline-flex items-center gap-1.5 rounded-lg border border-border/80 bg-background/70 px-2 py-1 text-2xs text-muted transition-colors focus-within:border-brand-primary">
-              <FolderTree className="h-3 w-3 shrink-0 text-brand-primary" />
+              <FolderTree className="h-3 w-3 shrink-0 text-brand-primary dark:text-sky-400" />
               <select
                 value={selectedCategoryId}
                 onChange={(e) => onCategoryChange(e.target.value)}
                 disabled={disabled}
                 aria-label="Lọc câu hỏi theo danh mục"
-                className="max-w-[160px] cursor-pointer truncate bg-transparent text-2xs font-medium text-heading focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                className="max-w-[160px] cursor-pointer truncate bg-transparent text-2xs font-medium text-heading focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 dark:[&>option]:bg-card dark:[&>option]:text-heading"
               >
                 <option value="">Tất cả danh mục</option>
                 {categories.map((cat) => (

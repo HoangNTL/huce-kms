@@ -104,7 +104,7 @@ function renderInline(text: string, opts: InlineOptions, keyPrefix: string): Rea
                   type="button"
                   onClick={() => opts.onCitationClick!(n - 1)}
                   title={`${cite.title} (${pageLabel}) — Bấm để xem nguồn`}
-                  className="mx-0.5 inline-flex h-[18px] min-w-[18px] -translate-y-[1px] cursor-pointer items-center justify-center rounded-full border border-brand-primary/30 bg-brand-primary/10 px-1 text-[10px] font-semibold leading-none text-brand-primary transition-colors hover:bg-brand-primary hover:text-white"
+                  className="mx-0.5 inline-flex h-[18px] min-w-[18px] -translate-y-[1px] cursor-pointer items-center justify-center rounded-full border border-brand-primary/30 bg-brand-primary/10 px-1 text-[10px] font-semibold leading-none text-brand-primary transition-colors hover:bg-brand-primary hover:text-white dark:border-sky-700/60 dark:bg-sky-950/70 dark:text-sky-300 dark:hover:bg-brand-primary dark:hover:text-white"
                 >
                   {n}
                 </button>

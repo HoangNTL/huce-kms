@@ -188,8 +188,8 @@ export function AppSidebar() {
                     "group relative flex items-center rounded-lg transition-colors",
                     isCollapsed ? "justify-center" : "",
                     isActive
-                      ? "bg-brand-primary-subtle font-semibold text-brand-primary"
-                      : "text-body hover:bg-brand-primary-subtle hover:text-brand-primary"
+                      ? "bg-brand-primary-subtle font-semibold text-brand-primary dark:text-sky-300"
+                      : "text-body hover:bg-brand-primary-subtle hover:text-brand-primary dark:hover:text-sky-300"
                   )}
                 >
                   <Link
