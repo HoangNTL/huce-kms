@@ -212,7 +212,7 @@ export default function AdminCategoriesPage() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="font-heading text-xl font-bold tracking-tight text-heading">
-            Quản lý Danh mục
+            Quản lý danh mục
           </h1>
         </div>
         <Button
@@ -220,11 +220,11 @@ export default function AdminCategoriesPage() {
           className="h-8 gap-1.5 rounded-lg bg-brand-primary text-xs font-medium text-white shadow-xs hover:bg-brand-primary-hover"
         >
           <Plus className="h-3.5 w-3.5" />
-          <span>Thêm danh mục</span>
+          <span>Thêm mới</span>
         </Button>
       </div>
 
-      <Card className="rounded-2xl border border-slate-200/80 bg-surface shadow-xs py-0 gap-0 overflow-hidden">
+      <Card className="rounded-xl border border-slate-200/80 bg-surface shadow-xs py-0 gap-0 overflow-hidden">
         {/* Filter toolbar: Perfectly compact with p-4 */}
         <div className="p-4 border-b border-border/50">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -394,21 +394,21 @@ export default function AdminCategoriesPage() {
         <DialogContent className="sm:max-w-md rounded-2xl overflow-hidden">
           <DialogHeader>
             <DialogTitle className="font-heading text-lg font-bold text-heading">
-              Thêm danh mục mới
+              Thêm danh mục
             </DialogTitle>
             <DialogDescription className="sr-only">
-              Thêm danh mục mới để phân loại tài liệu
+              Thêm danh mục để phân loại tài liệu
             </DialogDescription>
           </DialogHeader>
 
           <form id="create-category-form" onSubmit={handleCreateCategory} className="space-y-4 py-2">
             <div className="space-y-1.5">
               <Label htmlFor="create-name" className="text-xs font-semibold text-heading">
-                Tên danh mục <span className="text-destructive">*</span>
+                Tên <span className="text-destructive">*</span>
               </Label>
               <Input
                 id="create-name"
-                placeholder="VD: Quy định Nghiên cứu Khoa học"
+                placeholder="Quy chế đào tạo"
                 value={createName}
                 onChange={(e) => setCreateName(e.target.value)}
                 disabled={isCreating}
@@ -423,21 +423,21 @@ export default function AdminCategoriesPage() {
               </Label>
               <Input
                 id="create-slug"
-                placeholder="VD: quy-dinh-nckh (Tùy chọn)"
+                placeholder="quy-che-dao-tao"
                 value={createSlug}
                 onChange={(e) => setCreateSlug(e.target.value)}
                 disabled={isCreating}
-                className="h-8 text-xs rounded-lg font-mono"
+                className="h-8 text-xs rounded-lg font-mono placeholder:font-sans"
               />
             </div>
 
             <div className="space-y-1.5">
               <Label htmlFor="create-desc" className="text-xs font-semibold text-heading">
-                Mô tả danh mục
+                Mô tả
               </Label>
               <Textarea
                 id="create-desc"
-                placeholder="Mô tả phạm vi hoặc đối tượng tài liệu của danh mục..."
+                placeholder="Mô tả ngắn về nhóm tài liệu..."
                 value={createDescription}
                 onChange={(e) => setCreateDescription(e.target.value)}
                 disabled={isCreating}
@@ -486,7 +486,7 @@ export default function AdminCategoriesPage() {
           <form id="edit-category-form" onSubmit={handleUpdateCategory} className="space-y-4 py-2">
             <div className="space-y-1.5">
               <Label htmlFor="edit-name" className="text-xs font-semibold text-heading">
-                Tên danh mục <span className="text-destructive">*</span>
+                Tên <span className="text-destructive">*</span>
               </Label>
               <Input
                 id="edit-name"
@@ -507,13 +507,13 @@ export default function AdminCategoriesPage() {
                 value={editSlug}
                 onChange={(e) => setEditSlug(e.target.value)}
                 disabled={isUpdating}
-                className="h-8 text-xs rounded-lg font-mono"
+                className="h-8 text-xs rounded-lg font-mono placeholder:font-sans"
               />
             </div>
 
             <div className="space-y-1.5">
               <Label htmlFor="edit-desc" className="text-xs font-semibold text-heading">
-                Mô tả danh mục
+                Mô tả
               </Label>
               <Textarea
                 id="edit-desc"

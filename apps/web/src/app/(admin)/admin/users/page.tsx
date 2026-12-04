@@ -4,9 +4,6 @@ import * as React from "react"
 import {
   Search,
   RotateCcw,
-  Lock,
-  Unlock,
-  ShieldCheck,
   User as UserIcon,
   AlertCircle,
 } from "lucide-react"
@@ -36,11 +33,18 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
 import { DataTablePagination } from "@/components/shared/data-table-pagination"
 import { TableSkeleton } from "@/components/shared/table-skeleton"
 import { Empty, EmptyHeader, EmptyTitle, EmptyMedia } from "@/components/ui/empty"
 import { toast } from "@/components/ui/sonner"
 import { userService } from "@/features/users/services/user-service"
+import { useAuthStore } from "@/stores/use-auth-store"
 import { UserRole, ROLE_LABELS, isUserAdmin, type UserProfile } from "@/types/user"
 
 const ROLE_OPTIONS: Record<string, string> = {
@@ -51,11 +55,12 @@ const ROLE_OPTIONS: Record<string, string> = {
 
 const STATUS_OPTIONS: Record<string, string> = {
   ALL: "Tất cả trạng thái",
-  ACTIVE: "Đang hoạt động",
+  ACTIVE: "Hoạt động",
   LOCKED: "Đã khóa",
 }
 
 export default function AdminUsersPage() {
+  const currentUser = useAuthStore((s) => s.user)
   const [users, setUsers] = React.useState<UserProfile[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
   const [searchTerm, setSearchTerm] = React.useState("")
@@ -136,11 +141,11 @@ export default function AdminUsersPage() {
       {/* Page Title: Clean & Focused */}
       <div>
         <h1 className="font-heading text-xl font-bold tracking-tight text-heading">
-          Quản lý Tài khoản
+          Quản lý tài khoản
         </h1>
       </div>
 
-      <Card className="rounded-2xl border border-slate-200/80 bg-surface shadow-xs py-0 gap-0">
+      <Card className="rounded-xl border border-slate-200/80 bg-surface shadow-xs py-0 gap-0">
         <div className="p-4 border-b border-border/50">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             {/* Search Input with perfect vertical centering */}
@@ -194,7 +199,7 @@ export default function AdminUsersPage() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="ALL">Tất cả trạng thái</SelectItem>
-                  <SelectItem value="ACTIVE">Đang hoạt động</SelectItem>
+                  <SelectItem value="ACTIVE">Hoạt động</SelectItem>
                   <SelectItem value="LOCKED">Đã khóa</SelectItem>
                 </SelectContent>
               </Select>
@@ -272,6 +277,7 @@ export default function AdminUsersPage() {
                     const stt = (currentPage - 1) * pageSize + idx + 1
                     const isAdmin = isUserAdmin(user.role)
                     const isActive = user.is_active ?? true
+                    const isSelf = currentUser != null && String(currentUser.id) === String(user.id)
                     const fullName = user.full_name || user.username
 
                     return (
@@ -299,31 +305,29 @@ export default function AdminUsersPage() {
                           {user.email}
                         </TableCell>
 
-                        {/* Column Vai trò: Vietnamese Pill Badges with Pastel Colors */}
+                        {/* Column Vai trò */}
                         <TableCell>
                           {isAdmin ? (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-violet-200/80 bg-violet-50 px-2.5 py-0.5 text-xs font-medium text-violet-700 shadow-2xs dark:border-violet-800/70 dark:bg-violet-950/50 dark:text-violet-300">
-                              <ShieldCheck className="h-3.5 w-3.5" />
+                            <span className="inline-flex items-center rounded-md border border-brand-primary/20 bg-brand-primary/8 px-2 py-0.5 text-xs font-medium text-brand-primary dark:border-sky-400/30 dark:bg-sky-400/10 dark:text-sky-400">
                               Quản trị viên
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-sky-200/80 bg-sky-50 px-2.5 py-0.5 text-xs font-medium text-sky-700 shadow-2xs dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300">
-                              <UserIcon className="h-3.5 w-3.5" />
+                            <span className="inline-flex items-center rounded-md border border-border bg-muted/40 px-2 py-0.5 text-xs font-medium text-muted-foreground">
                               Người dùng
                             </span>
                           )}
                         </TableCell>
 
-                        {/* Column Trạng thái: Pill Badges with Pulse Indicator */}
+                        {/* Column Trạng thái */}
                         <TableCell>
                           {isActive ? (
-                            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 shadow-2xs dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300">
-                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
-                              Đang hoạt động
+                            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                              Hoạt động
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-200/80 bg-rose-50 px-2.5 py-0.5 text-xs font-medium text-rose-700 shadow-2xs dark:border-rose-800/70 dark:bg-rose-950/50 dark:text-rose-300">
-                              <span className="h-1.5 w-1.5 rounded-full bg-rose-500"></span>
+                            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-700 dark:text-rose-400">
+                              <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
                               Đã khóa
                             </span>
                           )}
@@ -331,24 +335,40 @@ export default function AdminUsersPage() {
 
                         {/* Column Thao tác */}
                         <TableCell className="text-right pr-5">
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            onClick={() => setToggleTarget(user)}
-                            title={isActive ? "Khóa tài khoản" : "Mở khóa tài khoản"}
-                            aria-label={isActive ? "Khóa tài khoản" : "Mở khóa tài khoản"}
-                            className={`h-7 w-7 rounded-lg transition-colors ${
-                              isActive
-                                ? "text-rose-500 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
-                                : "text-emerald-600 hover:bg-emerald-50 hover:text-emerald-700 dark:text-emerald-400 dark:hover:bg-emerald-950/50 dark:hover:text-emerald-300"
-                            }`}
-                          >
-                            {isActive ? (
-                              <Lock className="h-3.5 w-3.5" />
-                            ) : (
-                              <Unlock className="h-3.5 w-3.5" />
-                            )}
-                          </Button>
+                          {isSelf ? (
+                            <TooltipProvider>
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={<span className="inline-block cursor-not-allowed" />}
+                                >
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    disabled
+                                    className="h-7 rounded-md px-2.5 text-xs font-medium text-rose-600 disabled:opacity-40 dark:text-rose-400"
+                                  >
+                                    Khóa
+                                  </Button>
+                                </TooltipTrigger>
+                                <TooltipContent side="left">
+                                  Không thể tự khóa tài khoản đang đăng nhập
+                                </TooltipContent>
+                              </Tooltip>
+                            </TooltipProvider>
+                          ) : (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setToggleTarget(user)}
+                              className={`h-7 rounded-md px-2.5 text-xs font-medium transition-colors ${
+                                isActive
+                                  ? "text-rose-600 hover:bg-rose-50 hover:text-rose-700 dark:text-rose-400 dark:hover:bg-rose-950/50 dark:hover:text-rose-300"
+                                  : "text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800 dark:text-emerald-400 dark:hover:bg-emerald-950/50 dark:hover:text-emerald-300"
+                              }`}
+                            >
+                              {isActive ? "Khóa" : "Mở khóa"}
+                            </Button>
+                          )}
                         </TableCell>
                       </TableRow>
                     )

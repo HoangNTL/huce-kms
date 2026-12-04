@@ -40,9 +40,38 @@ interface DocumentDetailPageProps {
   params: Promise<{ id: string }>
 }
 
-function ChunkItem({ chunk, index }: { chunk: DocumentChunk; index: number }) {
+function renderHighlightedText(text: string, query: string): React.ReactNode {
+  const trimmed = query.trim()
+  if (!trimmed) return text
+  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const parts = text.split(new RegExp(`(${escaped})`, "gi"))
+  return parts.map((part, idx) =>
+    idx % 2 === 1 ? (
+      <mark
+        key={idx}
+        className="rounded-xs bg-amber-200/70 px-0.5 text-heading dark:bg-amber-500/30"
+      >
+        {part}
+      </mark>
+    ) : (
+      part
+    )
+  )
+}
+
+function ChunkItem({
+  chunk,
+  index,
+  searchTerm = "",
+}: {
+  chunk: DocumentChunk
+  index: number
+  searchTerm?: string
+}) {
   const [isExpanded, setIsExpanded] = React.useState(false)
+  const trimmedQuery = searchTerm.trim()
   const isLong = chunk.content.length > 350
+  const showFull = isExpanded || Boolean(trimmedQuery)
   const chunkIndex = chunk.chunk_index ?? index
   const pageStart = chunk.page_start ?? chunk.page_number ?? 1
   const pageEnd = chunk.page_end ?? pageStart
@@ -53,9 +82,9 @@ function ChunkItem({ chunk, index }: { chunk: DocumentChunk; index: number }) {
     <div className="p-4 sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2 text-xs">
         <span className="font-semibold text-brand-primary">
-          Chunk {chunkIndex + 1}
+          Đoạn #{chunkIndex + 1}
         </span>
-        <div className="flex items-center gap-2 text-xs text-muted">
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <span>{pageLabel}</span>
           <span>·</span>
           <span>{tokens} tokens</span>
@@ -63,21 +92,22 @@ function ChunkItem({ chunk, index }: { chunk: DocumentChunk; index: number }) {
       </div>
 
       {chunk.context && (
-        <div className="mb-2 rounded-md border border-border bg-muted/60 px-2.5 py-1 text-2xs font-medium text-muted-foreground">
-          {chunk.context}
+        <div className="mb-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5 text-2xs text-muted-foreground">
+          <span className="font-semibold text-heading/80">Ngữ cảnh: </span>
+          {renderHighlightedText(chunk.context, trimmedQuery)}
         </div>
       )}
 
       <div className="relative">
         <p
           className={`text-sm leading-relaxed text-body whitespace-pre-wrap ${
-            !isExpanded && isLong ? "line-clamp-4" : ""
+            !showFull && isLong ? "line-clamp-4" : ""
           }`}
         >
-          {chunk.content}
+          {renderHighlightedText(chunk.content, trimmedQuery)}
         </p>
 
-        {isLong && (
+        {isLong && !trimmedQuery && (
           <div className="mt-2 flex justify-end">
             <button
               type="button"
@@ -166,6 +196,7 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
   const [markdownBody, setMarkdownBody] = React.useState<string | null>(null)
   const [isLoadingBody, setIsLoadingBody] = React.useState(false)
   const [copied, setCopied] = React.useState(false)
+  const [copiedId, setCopiedId] = React.useState(false)
 
   // Active right tab
   const [activeTab, setActiveTab] = React.useState<string>("chunks")
@@ -295,6 +326,13 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
     setTimeout(() => setCopied(false), 2000)
   }
 
+  const handleCopyDocId = () => {
+    navigator.clipboard.writeText(resolvedParams.id)
+    setCopiedId(true)
+    toast.success("Đã sao chép mã tài liệu")
+    setTimeout(() => setCopiedId(false), 2000)
+  }
+
   if (isLoading) {
     return <DocumentDetailSkeleton />
   }
@@ -328,9 +366,13 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
 
   const allChunks = doc.chunks || []
   const filteredChunks = searchTerm.trim()
-    ? allChunks.filter((c) =>
-        c.content.toLowerCase().includes(searchTerm.toLowerCase().trim())
-      )
+    ? allChunks.filter((c) => {
+        const q = searchTerm.toLowerCase().trim()
+        return (
+          c.content.toLowerCase().includes(q) ||
+          (c.context ? c.context.toLowerCase().includes(q) : false)
+        )
+      })
     : allChunks
 
   const startIndex = (currentPage - 1) * pageSize
@@ -340,6 +382,7 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
   const relatedDocs = doc.related_documents || []
   const assets = doc.assets || []
   const totalAttachments = relatedDocs.length + assets.length
+  const hasMultipleTabs = doc.file_type === "md" || totalAttachments > 0
   const canProcess =
     doc.status === DocumentStatus.UPLOADED ||
     doc.status === DocumentStatus.PENDING ||
@@ -427,7 +470,7 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-start">
         {/* Left Column: Metadata Thông tin tài liệu */}
         <div className="space-y-4 lg:col-span-4 xl:col-span-4 lg:sticky lg:top-0">
-          <Card className="rounded-2xl border border-border bg-surface shadow-xs py-0 gap-0">
+          <Card className="rounded-xl border border-border bg-surface shadow-xs py-0 gap-0">
             <CardHeader className="flex flex-row items-center justify-between border-b border-border px-5 py-3.5">
               <CardTitle className="font-heading text-sm font-bold text-heading">
                 Thông tin tài liệu
@@ -467,12 +510,27 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
                 {/* Document ID */}
                 <div className="flex items-center justify-between gap-3">
                   <span className="shrink-0">Mã tài liệu</span>
-                  <span
-                    className="font-mono text-2xs text-heading max-w-[180px] truncate"
-                    title={resolvedParams.id}
-                  >
-                    {resolvedParams.id}
-                  </span>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span
+                      className="max-w-[155px] truncate font-mono text-2xs text-heading"
+                      title={resolvedParams.id}
+                    >
+                      {resolvedParams.id}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCopyDocId}
+                      title="Sao chép mã tài liệu"
+                      aria-label="Sao chép mã tài liệu"
+                      className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted/60 hover:text-heading"
+                    >
+                      {copiedId ? (
+                        <Check className="h-3 w-3 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                    </button>
+                  </div>
                 </div>
 
                 {/* Category */}
@@ -513,7 +571,7 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
 
                 {/* Chunks */}
                 <div className="flex items-center justify-between gap-3">
-                  <span className="shrink-0">Số chunks</span>
+                  <span className="shrink-0">Số đoạn</span>
                   <span className="font-medium text-heading">
                     {isProcessingInBackground && (doc.chunk_count ?? allChunks.length) === 0
                       ? "—"
@@ -558,42 +616,48 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
 
         {/* Right Column: Tabbed Workspace (Preview, Chunks, Attachments) */}
         <div className="space-y-4 lg:col-span-8 xl:col-span-8">
-          <Card className="rounded-2xl border border-border bg-surface shadow-xs py-0 gap-0">
+          <Card className="rounded-xl border border-border bg-surface shadow-xs py-0 gap-0">
             <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
               <CardHeader className="border-b border-border px-5 py-3">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <TabsList className="bg-slate-100 dark:bg-slate-800 p-1 rounded-lg">
-                    <TabsTrigger
-                      value="chunks"
-                      className="text-xs px-3 py-1 font-medium data-[state=active]:bg-surface data-[state=active]:text-heading data-[state=active]:shadow-2xs"
-                    >
-                      Danh sách Chunks ({allChunks.length})
-                    </TabsTrigger>
-
-                    {doc.file_type === "md" && (
+                  {hasMultipleTabs ? (
+                    <TabsList className="bg-slate-100 dark:bg-slate-800 p-1 rounded-lg">
                       <TabsTrigger
-                        value="preview"
+                        value="chunks"
                         className="text-xs px-3 py-1 font-medium data-[state=active]:bg-surface data-[state=active]:text-heading data-[state=active]:shadow-2xs"
                       >
-                        Nội dung văn bản
+                        Nội dung phân đoạn ({allChunks.length})
                       </TabsTrigger>
-                    )}
 
-                    {totalAttachments > 0 && (
-                      <TabsTrigger
-                        value="attachments"
-                        className="text-xs px-3 py-1 font-medium data-[state=active]:bg-surface data-[state=active]:text-heading data-[state=active]:shadow-2xs"
-                      >
-                        Tệp đính kèm ({totalAttachments})
-                      </TabsTrigger>
-                    )}
-                  </TabsList>
+                      {doc.file_type === "md" && (
+                        <TabsTrigger
+                          value="preview"
+                          className="text-xs px-3 py-1 font-medium data-[state=active]:bg-surface data-[state=active]:text-heading data-[state=active]:shadow-2xs"
+                        >
+                          Nội dung văn bản
+                        </TabsTrigger>
+                      )}
+
+                      {totalAttachments > 0 && (
+                        <TabsTrigger
+                          value="attachments"
+                          className="text-xs px-3 py-1 font-medium data-[state=active]:bg-surface data-[state=active]:text-heading data-[state=active]:shadow-2xs"
+                        >
+                          Tệp đính kèm ({totalAttachments})
+                        </TabsTrigger>
+                      )}
+                    </TabsList>
+                  ) : (
+                    <CardTitle className="font-heading text-sm font-bold text-heading">
+                      Nội dung phân đoạn ({allChunks.length})
+                    </CardTitle>
+                  )}
 
                   {activeTab === "chunks" && allChunks.length > 0 && (
-                    <div className="relative w-full sm:w-60">
-                      <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                    <div className="relative w-full sm:w-64">
+                      <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
                       <Input
-                        placeholder="Tìm kiếm chunk..."
+                        placeholder="Tìm trong nội dung phân đoạn..."
                         value={searchTerm}
                         onChange={(e) => {
                           setSearchTerm(e.target.value)
@@ -665,16 +729,21 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
                       )}
                     </div>
                   ) : filteredChunks.length === 0 ? (
-                    <div className="p-8 text-center text-xs text-muted">
+                    <div className="p-8 text-center text-xs text-muted-foreground">
                       <p>
-                        Không tìm thấy chunk nào khớp với từ khóa &ldquo;{searchTerm}&rdquo;.
+                        Không tìm thấy đoạn nào khớp với từ khóa &ldquo;{searchTerm}&rdquo;.
                       </p>
                     </div>
                   ) : (
                     <>
                       <div className="divide-y divide-border/70">
                         {paginatedChunks.map((chk, idx) => (
-                          <ChunkItem key={chk.id || idx} chunk={chk} index={startIndex + idx} />
+                          <ChunkItem
+                            key={chk.id || idx}
+                            chunk={chk}
+                            index={startIndex + idx}
+                            searchTerm={searchTerm}
+                          />
                         ))}
                       </div>
 

@@ -3,7 +3,16 @@
 import * as React from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { User, LogOut, ShieldCheck, Sparkles, ChevronDown, Loader2 } from "lucide-react"
+import {
+  User,
+  LogOut,
+  ShieldCheck,
+  Sparkles,
+  ChevronDown,
+  Loader2,
+  Moon,
+  Sun,
+} from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import {
@@ -14,6 +23,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { useTheme } from "@/components/providers/theme-provider"
 import { useAuthStore } from "@/stores/use-auth-store"
 import { ROUTES } from "@/constants/routes"
 import { ROLE_LABELS, isUserAdmin } from "@/types/user"
@@ -25,7 +35,9 @@ export interface UserDropdownMenuProps {
 export function UserDropdownMenu({ context = "user" }: UserDropdownMenuProps) {
   const router = useRouter()
   const { user, logout } = useAuthStore()
+  const { resolvedTheme, toggleTheme } = useTheme()
   const [isLoggingOut, setIsLoggingOut] = React.useState(false)
+  const isDark = resolvedTheme === "dark"
 
   const handleLogout = async () => {
     setIsLoggingOut(true)
@@ -122,6 +134,19 @@ export function UserDropdownMenu({ context = "user" }: UserDropdownMenuProps) {
             <span>Quản trị hệ thống</span>
           </DropdownMenuItem>
         )}
+
+        <DropdownMenuItem
+          onClick={toggleTheme}
+          closeOnClick={false}
+          className="flex cursor-pointer items-center gap-2"
+        >
+          {isDark ? (
+            <Sun className="h-4 w-4 text-muted-foreground" />
+          ) : (
+            <Moon className="h-4 w-4 text-muted-foreground" />
+          )}
+          <span>{isDark ? "Chế độ sáng" : "Chế độ tối"}</span>
+        </DropdownMenuItem>
 
         <DropdownMenuSeparator />
 

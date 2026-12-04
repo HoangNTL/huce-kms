@@ -220,7 +220,7 @@ export default function AdminDocumentsPage() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="font-heading text-xl font-bold tracking-tight text-heading">
-            Quản lý Tài liệu Tri thức
+            Quản lý Tài liệu
           </h1>
         </div>
         <div className="flex items-center gap-2">

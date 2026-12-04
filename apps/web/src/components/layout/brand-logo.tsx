@@ -40,7 +40,15 @@ export function BrandLogo({
           alt="HUCE Logo"
           width={44}
           height={44}
-          className="h-11 w-11 shrink-0 object-contain"
+          className="h-11 w-11 shrink-0 object-contain dark:hidden"
+          priority
+        />
+        <Image
+          src="/huce-logo-dark.svg"
+          alt="HUCE Logo"
+          width={44}
+          height={44}
+          className="hidden h-11 w-11 shrink-0 object-contain dark:block"
           priority
         />
         <div className="flex flex-col text-left">
@@ -72,7 +80,15 @@ export function BrandLogo({
         alt="HUCE Logo"
         width={32}
         height={32}
-        className="h-8 w-8 shrink-0 object-contain"
+        className="h-8 w-8 shrink-0 object-contain dark:hidden"
+        priority
+      />
+      <Image
+        src="/huce-logo-dark.svg"
+        alt="HUCE Logo"
+        width={32}
+        height={32}
+        className="hidden h-8 w-8 shrink-0 object-contain dark:block"
         priority
       />
       {!collapsed && (

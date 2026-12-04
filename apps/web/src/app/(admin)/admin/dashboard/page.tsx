@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { AlertCircle, AlertTriangle, RefreshCw } from "lucide-react"
+import { AlertCircle, AlertTriangle, Check, RefreshCw } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/sonner"
@@ -26,6 +26,8 @@ import {
 } from "@/features/documents"
 
 const AUTO_REFRESH_INTERVAL_MS = 45_000
+const MIN_REFRESH_SPIN_MS = 450
+const REFRESHED_FEEDBACK_MS = 1_500
 const STATS_ERROR_TOAST_ID = "dashboard-stats-error"
 const DOCS_ERROR_TOAST_ID = "dashboard-docs-error"
 
@@ -38,6 +40,7 @@ export default function AdminDashboardPage() {
   const [isStale, setIsStale] = React.useState(false)
   const [isLoading, setIsLoading] = React.useState(true)
   const [isRefreshing, setIsRefreshing] = React.useState(false)
+  const [justRefreshed, setJustRefreshed] = React.useState(false)
   const [lastUpdatedAt, setLastUpdatedAt] = React.useState<Date | null>(null)
   const [isUploadOpen, setIsUploadOpen] = React.useState(false)
 
@@ -45,9 +48,10 @@ export default function AdminDashboardPage() {
   const isMountedRef = React.useRef(true)
   const hasStatsRef = React.useRef(false)
   const hasDocsRef = React.useRef(false)
+  const feedbackTimerRef = React.useRef<number | null>(null)
 
-  const fetchDashboard = React.useCallback(async () => {
-    if (inFlightRef.current) return
+  const fetchDashboard = React.useCallback(async (): Promise<boolean> => {
+    if (inFlightRef.current) return false
     inFlightRef.current = true
 
     try {
@@ -56,7 +60,7 @@ export default function AdminDashboardPage() {
         documentService.getDocuments({ page: 1, pageSize: 5 }),
       ])
 
-      if (!isMountedRef.current) return
+      if (!isMountedRef.current) return false
 
       let anyPollFailed = false
 
@@ -94,11 +98,11 @@ export default function AdminDashboardPage() {
       if (!anyPollFailed) {
         setLastUpdatedAt(new Date())
       }
+      return !anyPollFailed
     } finally {
       inFlightRef.current = false
       if (isMountedRef.current) {
         setIsLoading(false)
-        setIsRefreshing(false)
       }
     }
   }, [])
@@ -123,15 +127,38 @@ export default function AdminDashboardPage() {
     return () => {
       isMountedRef.current = false
       window.clearInterval(timer)
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current)
+      }
       document.removeEventListener("visibilitychange", handleVisibilityChange)
     }
   }, [fetchDashboard])
 
-  const handleRefresh = React.useCallback(() => {
-    if (inFlightRef.current) return
+  const handleRefresh = React.useCallback(async () => {
+    if (inFlightRef.current || isRefreshing) return
+    if (feedbackTimerRef.current !== null) {
+      window.clearTimeout(feedbackTimerRef.current)
+      feedbackTimerRef.current = null
+    }
+    setJustRefreshed(false)
     setIsRefreshing(true)
-    void fetchDashboard()
-  }, [fetchDashboard])
+
+    const [succeeded] = await Promise.all([
+      fetchDashboard(),
+      new Promise<void>((resolve) => window.setTimeout(resolve, MIN_REFRESH_SPIN_MS)),
+    ])
+
+    if (!isMountedRef.current) return
+    setIsRefreshing(false)
+    if (succeeded) {
+      setJustRefreshed(true)
+      feedbackTimerRef.current = window.setTimeout(() => {
+        if (isMountedRef.current) {
+          setJustRefreshed(false)
+        }
+      }, REFRESHED_FEEDBACK_MS)
+    }
+  }, [fetchDashboard, isRefreshing])
 
   const partialErrors = React.useMemo(
     () => new Set(stats?.errors ?? []),
@@ -175,21 +202,33 @@ export default function AdminDashboardPage() {
 
         <div className="flex items-center gap-2.5">
           {lastUpdatedAt && (
-            <span className="text-xs text-muted-foreground">
+            <span className="text-xs tabular-nums text-muted-foreground">
               Cập nhật lúc {formatVnTime(lastUpdatedAt)}
             </span>
           )}
           <Button
             variant="outline"
             size="sm"
-            onClick={handleRefresh}
+            onClick={() => void handleRefresh()}
             disabled={isRefreshing}
-            className="h-8 gap-1.5 border-border bg-surface text-xs font-medium text-heading hover:bg-surface-hover"
+            className="h-8 min-w-[96px] gap-1.5 border-border bg-surface text-xs font-medium text-heading transition-all hover:bg-surface-hover active:scale-[0.98]"
           >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`}
-            />
-            <span>Làm mới</span>
+            {isRefreshing ? (
+              <>
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                <span>Đang tải...</span>
+              </>
+            ) : justRefreshed ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span className="text-emerald-700 dark:text-emerald-400">Đã cập nhật</span>
+              </>
+            ) : (
+              <>
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Làm mới</span>
+              </>
+            )}
           </Button>
         </div>
       </div>

@@ -43,12 +43,13 @@ export function formatVnFullDate(dateStr: string): string {
 }
 
 /**
- * Format a Date object as HH:mm in Asia/Ho_Chi_Minh.
+ * Format a Date object as HH:mm:ss in Asia/Ho_Chi_Minh.
  */
 export function formatVnTime(date: Date): string {
   return new Intl.DateTimeFormat("vi-VN", {
     timeZone: "Asia/Ho_Chi_Minh",
     hour: "2-digit",
     minute: "2-digit",
+    second: "2-digit",
   }).format(date)
 }
