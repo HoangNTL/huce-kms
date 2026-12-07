@@ -3,43 +3,59 @@ export interface CrawlSource {
   name: string
   url: string
   crawl_depth: number
-  schedule_cron?: string
+  schedule_cron?: string | null
   is_active: boolean
-  last_crawled_at?: string
+  next_run_at?: string | null
+  last_crawled_at?: string | null
+  last_session_id?: string | null
+  last_error?: string | null
   created_at: string
+  updated_at: string
 }
 
-export type CrawlJobStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "PAUSED"
-
-export interface CrawlJob {
-  id: string
-  source_id: string
-  source_name: string
-  status: CrawlJobStatus
-  pages_crawled: number
-  documents_found: number
-  started_at: string
-  finished_at?: string
-  error_message?: string
+export interface CrawlSourcePayload {
+  name: string
+  url: string
+  crawl_depth: number
+  schedule_cron?: string | null
+  is_active: boolean
 }
 
 export interface CrawlDirectPayload {
   url: string
-  auto_ingest?: boolean
-  auto_publish?: boolean
   category_id?: string
+}
+
+export interface CrawlIngestResult {
+  status: string
+  document_id?: string | null
+  error?: string | null
+}
+
+export interface IngestArtifactResponse {
+  results?: CrawlIngestResult[]
+  ingested?: boolean
+  published?: boolean
 }
 
 export interface CrawlDirectResult {
   url: string
   status: string
   title?: string
+  page_hash?: string
   content_length: number
   media_count: number
+  pdf_count: number
+  image_count: number
+  pdfs: SessionDetailMedia[]
+  images: SessionDetailMedia[]
+  markdown_content: string
+  is_meaningful_markdown: boolean
   page_dir?: string
   error_message?: string
   ingested: boolean
   published?: boolean
+  ingest_results?: CrawlIngestResult[]
 }
 
 export interface DiscoverPayload {
@@ -86,6 +102,12 @@ export interface IngestPayload {
   page_hash?: string
   category_id?: string
   auto_publish?: boolean
+  selected_media?: SelectedCrawlMedia[]
+}
+
+export interface SelectedCrawlMedia {
+  kind: "document" | "image"
+  file_name: string
 }
 
 export interface QueueItem {
@@ -146,6 +168,7 @@ export interface SessionDetailMedia {
   name: string
   size: number
   url?: string
+  is_scan?: boolean
 }
 
 export interface SessionDetailItem {

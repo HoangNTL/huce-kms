@@ -132,11 +132,11 @@ export function DiscoveryTab({ onApproved }: DiscoveryTabProps) {
 
   return (
     <div className="space-y-4">
-      <Card className="border-border shadow-xs py-0 gap-0">
+      <Card className="mx-auto w-full max-w-5xl rounded-2xl border border-border bg-surface shadow-xs py-0 gap-0">
         <CardContent className="p-4 sm:p-5">
           <form onSubmit={handleDiscovery} className="flex flex-col gap-3 sm:flex-row sm:items-end">
             <div className="flex-1 space-y-1.5">
-              <label className="text-xs font-medium text-heading">URL nguồn trang</label>
+              <label className="text-xs font-medium text-heading">URL trang danh sách</label>
               <Input
                 placeholder="https://daotao.huce.edu.vn/thong-bao"
                 value={discoveryUrl}
@@ -183,13 +183,13 @@ export function DiscoveryTab({ onApproved }: DiscoveryTabProps) {
       </Card>
 
       {discoveryResult && (
-        <Card className="border-border shadow-xs py-0 gap-0 overflow-hidden">
+        <Card className="rounded-2xl border border-border bg-surface shadow-xs py-0 gap-0 overflow-hidden">
           <div className="flex flex-col gap-3 p-4 border-b border-border/60 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-2">
               <span className="text-sm font-semibold text-heading">
                 Liên kết tìm thấy
               </span>
-              <Badge variant="outline" className="border-border bg-slate-100 text-slate-700 text-2xs font-semibold">
+              <Badge variant="outline" className="border-border bg-muted text-muted-foreground text-2xs font-semibold">
                 {discoveryResult.total_discovered} bài
               </Badge>
             </div>
@@ -207,7 +207,7 @@ export function DiscoveryTab({ onApproved }: DiscoveryTabProps) {
             <div className="overflow-x-auto">
               <Table>
                 <TableHeader>
-                  <TableRow className="border-b border-border/60 bg-slate-50/40 hover:bg-slate-50/40">
+                  <TableRow className="border-b border-border/60 bg-muted/40 hover:bg-muted/40">
                     <TableHead className="w-10 text-center pl-4">
                       <input
                         type="checkbox"
@@ -226,10 +226,10 @@ export function DiscoveryTab({ onApproved }: DiscoveryTabProps) {
                         title="Chọn tất cả"
                       />
                     </TableHead>
-                    <TableHead className="w-auto text-2xs font-semibold uppercase tracking-wider text-slate-400">
+                    <TableHead className="w-auto text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
                       Tiêu đề bài viết
                     </TableHead>
-                    <TableHead className="w-28 text-right text-2xs font-semibold uppercase tracking-wider text-slate-400 pr-4">
+                    <TableHead className="w-28 text-right text-2xs font-semibold uppercase tracking-wider text-muted-foreground pr-4">
                       Ngày
                     </TableHead>
                   </TableRow>
@@ -239,11 +239,11 @@ export function DiscoveryTab({ onApproved }: DiscoveryTabProps) {
                     <TableRow>
                       <TableCell colSpan={3} className="py-10 text-center">
                         <Empty className="border-0 p-0">
-                          <EmptyMedia variant="icon" className="h-10 w-10 rounded-full bg-slate-100 text-slate-400">
+                          <EmptyMedia variant="icon" className="h-10 w-10 rounded-full bg-muted text-muted-foreground">
                             <Globe className="h-5 w-5" />
                           </EmptyMedia>
                           <EmptyHeader>
-                            <EmptyTitle className="text-sm font-medium text-slate-600">
+                            <EmptyTitle className="text-sm font-medium text-muted-foreground">
                               Không tìm thấy liên kết nào
                             </EmptyTitle>
                           </EmptyHeader>
@@ -260,7 +260,7 @@ export function DiscoveryTab({ onApproved }: DiscoveryTabProps) {
                       <TableRow
                         key={item.url || idx}
                         className={cn(
-                          "transition-colors hover:bg-slate-50/60",
+                          "transition-colors hover:bg-muted/50",
                           isSelected && "bg-brand-primary/5"
                         )}
                       >

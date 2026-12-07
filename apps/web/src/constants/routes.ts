@@ -21,6 +21,8 @@ export const ROUTES = {
     DOCUMENT_DETAIL: (id: string) => `/admin/documents/${id}`,
     CATEGORIES: "/admin/categories",
     CRAWLER: "/admin/crawler",
+    CRAWLER_SOURCES: "/admin/crawler/sources",
+    CRAWLER_HISTORY: "/admin/crawler/history",
     CRAWLER_SESSION: (id: string) => `/admin/crawler/sessions/${id}`,
     PROFILE: "/admin/profile",
   },

@@ -51,6 +51,12 @@ const adminNavItems = [
   },
 ]
 
+const crawlerSubnavItems = [
+  { title: "Thu thập", href: ROUTES.ADMIN.CRAWLER },
+  { title: "Nguồn", href: ROUTES.ADMIN.CRAWLER_SOURCES },
+  { title: "Lịch sử", href: ROUTES.ADMIN.CRAWLER_HISTORY },
+]
+
 export function AppSidebar() {
   const pathname = usePathname()
   const router = useRouter()
@@ -64,7 +70,9 @@ export function AppSidebar() {
   const fetchConversations = useChatStore((s) => s.fetchConversations)
   const deleteConversation = useChatStore((s) => s.deleteConversation)
   const threads = !isAdminContext && isAuthenticated ? conversations : []
-  const [pendingDelete, setPendingDelete] = React.useState<{ id: string; title: string } | null>(null)
+  const [pendingDelete, setPendingDelete] = React.useState<{ id: string; title: string } | null>(
+    null
+  )
 
   // Fetch once on mount / after login (never refetches on every URL change)
   React.useEffect(() => {
@@ -72,10 +80,7 @@ export function AppSidebar() {
     void fetchConversations()
   }, [isAdminContext, isAuthenticated, fetchConversations])
 
-  const handleRequestDelete = (
-    e: React.MouseEvent,
-    thread: { id: string; title: string }
-  ) => {
+  const handleRequestDelete = (e: React.MouseEvent, thread: { id: string; title: string }) => {
     e.preventDefault()
     e.stopPropagation()
     setPendingDelete(thread)
@@ -107,39 +112,90 @@ export function AppSidebar() {
         /* --- ADMIN MODE NAVIGATION --- */
         <div className="flex flex-1 flex-col overflow-hidden">
           {!isCollapsed && (
-            <div className="px-4 pt-3 pb-1 text-2xs font-semibold uppercase tracking-wider text-muted">
+            <div className="px-4 pt-3 pb-1 text-2xs font-semibold tracking-wider text-muted uppercase">
               Quản trị hệ thống
             </div>
           )}
           <nav className="flex-1 space-y-1 overflow-y-auto p-2">
             {adminNavItems.map((item) => {
-            const Icon = item.icon
-            const isActive =
-              pathname === item.href ||
-              (item.href !== ROUTES.ADMIN.DASHBOARD && pathname.startsWith(item.href))
+              const Icon = item.icon
+              const isCrawlerGroup = item.href === ROUTES.ADMIN.CRAWLER
+              const isActive =
+                pathname === item.href ||
+                (item.href !== ROUTES.ADMIN.DASHBOARD && pathname.startsWith(item.href))
 
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                title={item.title}
-                className={cn(
-                  "flex items-center rounded-lg transition-colors",
-                  isCollapsed
-                    ? "mx-auto h-10 w-10 justify-center"
-                    : "gap-3 px-3 py-2.5 text-xs font-medium",
-                  isActive
-                    ? "bg-brand-primary font-semibold text-white shadow-xs"
-                    : "text-body hover:bg-brand-primary-subtle hover:text-brand-primary"
-                )}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                {!isCollapsed && <span className="truncate">{item.title}</span>}
-              </Link>
-            )
-          })}
-        </nav>
-      </div>
+              if (isCrawlerGroup && !isCollapsed) {
+                return (
+                  <div key={item.href} className="space-y-1">
+                    <Link
+                      href={item.href}
+                      title={item.title}
+                      aria-current={pathname === item.href ? "page" : undefined}
+                      className={cn(
+                        "flex items-center gap-3 rounded-lg px-3 py-2.5 text-xs font-medium transition-colors",
+                        pathname === item.href
+                          ? "bg-brand-primary font-semibold text-white shadow-xs"
+                          : "text-body hover:bg-brand-primary-subtle hover:text-brand-primary"
+                      )}
+                    >
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span className="truncate">{item.title}</span>
+                    </Link>
+                    {isActive && (
+                      <div className="ml-5 space-y-0.5 border-l border-border pl-3">
+                        {crawlerSubnavItems.map((child) => {
+                          const isChildActive =
+                            pathname === child.href ||
+                            (child.href !== ROUTES.ADMIN.CRAWLER &&
+                              pathname.startsWith(`${child.href}/`)) ||
+                            (child.href === ROUTES.ADMIN.CRAWLER_HISTORY &&
+                              pathname.startsWith(`${ROUTES.ADMIN.CRAWLER}/sessions/`))
+
+                          return (
+                            <Link
+                              key={child.href}
+                              href={child.href}
+                              aria-current={isChildActive ? "page" : undefined}
+                              className={cn(
+                                "block rounded-md px-3 py-2 text-xs transition-colors",
+                                isChildActive
+                                  ? "bg-brand-primary-subtle font-semibold text-brand-primary"
+                                  : "text-muted hover:bg-brand-primary-subtle hover:text-brand-primary"
+                              )}
+                            >
+                              {child.title}
+                            </Link>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )
+              }
+
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  title={item.title}
+                  aria-current={isActive ? "page" : undefined}
+                  className={cn(
+                    "flex items-center rounded-lg transition-colors",
+                    isCollapsed
+                      ? "mx-auto h-10 w-10 justify-center"
+                      : "gap-3 px-3 py-2.5 text-xs font-medium",
+                    isActive
+                      ? "bg-brand-primary font-semibold text-white shadow-xs"
+                      : "text-body hover:bg-brand-primary-subtle hover:text-brand-primary"
+                  )}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  {!isCollapsed && <span className="truncate">{item.title}</span>}
+                </Link>
+              )
+            })}
+          </nav>
+        </div>
       ) : (
         /* --- USER MODE: CHAT SESSIONS & HISTORY --- */
         <>
@@ -208,10 +264,12 @@ export function AppSidebar() {
                   {!isCollapsed && (
                     <button
                       type="button"
-                      onClick={(e) => handleRequestDelete(e, { id: thread.id, title: thread.title })}
+                      onClick={(e) =>
+                        handleRequestDelete(e, { id: thread.id, title: thread.title })
+                      }
                       title="Xóa đoạn chat"
                       aria-label={`Xóa đoạn chat ${thread.title}`}
-                      className="absolute right-1.5 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-muted transition-opacity hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+                      className="absolute right-1.5 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-muted transition-opacity hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:outline-none sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>

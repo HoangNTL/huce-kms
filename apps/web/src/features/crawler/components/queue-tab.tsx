@@ -28,6 +28,7 @@ import type { CategoryItem } from "@/features/categories"
 
 interface QueueTabProps {
   categories: CategoryItem[]
+  onQueueCountChange?: (count: number) => void
   onCompleted?: () => void
 }
 
@@ -49,7 +50,7 @@ function formatQueueUrl(urlStr: string): { domain: string; path: string } {
   }
 }
 
-export function QueueTab({ categories, onCompleted }: QueueTabProps) {
+export function QueueTab({ categories, onQueueCountChange, onCompleted }: QueueTabProps) {
   const [queueData, setQueueData] = React.useState<QueueResponse | null>(null)
   const [isStartingQueue, setIsStartingQueue] = React.useState(false)
   const [isClearingQueue, setIsClearingQueue] = React.useState(false)
@@ -67,10 +68,11 @@ export function QueueTab({ categories, onCompleted }: QueueTabProps) {
     try {
       const data = await crawlerService.getQueue()
       setQueueData(data)
+      onQueueCountChange?.(data.approved_total ?? data.approved_urls?.length ?? 0)
     } catch {
       toast.error("Không thể nạp dữ liệu hàng đợi")
     }
-  }, [])
+  }, [onQueueCountChange])
 
   // Initial queue load
   React.useEffect(() => {
@@ -78,7 +80,10 @@ export function QueueTab({ categories, onCompleted }: QueueTabProps) {
     crawlerService
       .getQueue()
       .then((data) => {
-        if (!ignore) setQueueData(data)
+        if (!ignore) {
+          setQueueData(data)
+          onQueueCountChange?.(data.approved_total ?? data.approved_urls?.length ?? 0)
+        }
       })
       .catch(() => {
         if (!ignore) toast.error("Không thể nạp dữ liệu hàng đợi")
@@ -86,7 +91,7 @@ export function QueueTab({ categories, onCompleted }: QueueTabProps) {
     return () => {
       ignore = true
     }
-  }, [])
+  }, [onQueueCountChange])
 
   // Check for any currently active crawl session on mount to resume polling
   React.useEffect(() => {
@@ -140,6 +145,7 @@ export function QueueTab({ categories, onCompleted }: QueueTabProps) {
       if (isFinished) return
       try {
         const detail = await crawlerService.getSessionDetails(activeSessionId)
+        if (isFinished) return
         const sess = (detail.session || {}) as {
           session_id?: string
           status?: string
@@ -208,7 +214,7 @@ export function QueueTab({ categories, onCompleted }: QueueTabProps) {
     setIsStartingQueue(true)
     try {
       const res = await crawlerService.startQueue({
-        auto_ingest: true,
+        auto_ingest: false,
         auto_publish: false,
         category_id: queueCategoryId !== "NONE" ? queueCategoryId : undefined,
         clear_queue: true,
@@ -285,12 +291,12 @@ export function QueueTab({ categories, onCompleted }: QueueTabProps) {
     <div className="space-y-4">
       {/* Active Session Progress Banner */}
       {activeSession && (
-        <Card className="border-border shadow-xs overflow-hidden bg-slate-50/70 p-4">
+        <Card className="rounded-2xl border border-border bg-muted/40 p-4 shadow-xs">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-xs font-semibold text-heading">
-                  Tiến độ thu thập: <span className="font-mono text-slate-700">{activeSession.session_id}</span>
+                  Tiến độ thu thập: <span className="font-mono text-muted-foreground">{activeSession.session_id}</span>
                 </span>
                 <Badge
                   variant="outline"
@@ -300,7 +306,7 @@ export function QueueTab({ categories, onCompleted }: QueueTabProps) {
                       : activeSession.status === "completed"
                       ? "text-emerald-700 bg-emerald-50 border-emerald-200 font-medium text-2xs"
                       : activeSession.status === "cancelled"
-                      ? "text-slate-600 bg-slate-100 border-slate-200 font-medium text-2xs"
+                      ? "text-muted-foreground bg-muted border-border font-medium text-2xs"
                       : "text-rose-700 bg-rose-50 border-rose-200 font-medium text-2xs"
                   }
                 >
@@ -315,7 +321,7 @@ export function QueueTab({ categories, onCompleted }: QueueTabProps) {
               </div>
               <div className="flex items-center gap-3 text-2xs text-muted mt-1">
                 <span>
-                  Đã xử lý: {activeSession.completed_urls}/{activeSession.total_urls} URLs
+                  Đã xử lý: {activeSession.completed_urls}/{activeSession.total_urls}
                 </span>
                 <span>·</span>
                 <span className="text-emerald-600 font-medium">Thành công: {activeSession.successful}</span>
@@ -341,13 +347,13 @@ export function QueueTab({ categories, onCompleted }: QueueTabProps) {
           </div>
 
           {/* Progress Bar */}
-          <div className="w-full bg-slate-200 h-1.5 rounded-full mt-3 overflow-hidden">
+          <div className="w-full bg-muted h-1.5 rounded-full mt-3 overflow-hidden">
             <div
               className={`h-1.5 rounded-full transition-all duration-300 ${
                 activeSession.status === "completed"
                   ? "bg-emerald-600"
                   : activeSession.status === "cancelled"
-                  ? "bg-slate-400"
+                  ? "bg-muted-foreground"
                   : "bg-brand-primary"
               }`}
               style={{
@@ -362,22 +368,27 @@ export function QueueTab({ categories, onCompleted }: QueueTabProps) {
         </Card>
       )}
 
-      <Card className="border-border shadow-xs py-0 gap-0 overflow-hidden">
+      <Card className="rounded-2xl border border-border bg-surface shadow-xs py-0 gap-0 overflow-hidden">
         {/* Header Bar with Action Controls */}
         <div className="flex flex-col gap-3 p-4 border-b border-border/60 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-semibold text-heading">Hàng đợi</span>
-            {approvedUrls.length > 0 && (
-              <span className="text-xs text-muted font-normal">
-                ({approvedUrls.length} liên kết)
-              </span>
-            )}
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-semibold text-heading">Danh sách URL đã duyệt</span>
+              {approvedUrls.length > 0 && (
+                <span className="text-xs text-muted font-normal">
+                  ({approvedUrls.length} URL)
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Sau khi thu thập, hãy duyệt nội dung rồi lưu để AI tra cứu.
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
             {approvedUrls.length > 0 && (
               <div className="flex items-center gap-2">
-                <span className="text-xs text-muted whitespace-nowrap">Lưu vào danh mục:</span>
+                <span className="text-xs text-muted whitespace-nowrap">Danh mục:</span>
                 <div className="w-48">
                   <Select
                     value={queueCategoryId}
@@ -423,14 +434,12 @@ export function QueueTab({ categories, onCompleted }: QueueTabProps) {
               onClick={handleStartQueue}
               disabled={approvedUrls.length === 0 || isStartingQueue || isSessionRunning}
               loading={isStartingQueue}
-              loadingText="Đang khởi chạy..."
+              loadingText="Đang thu thập..."
               className="h-8 px-3.5 text-xs font-semibold bg-brand-primary text-white hover:bg-brand-primary-hover shadow-xs rounded-lg"
             >
               {isSessionRunning
                 ? "Phiên đang chạy..."
-                : approvedUrls.length > 0
-                ? `Thu thập tất cả (${approvedUrls.length})`
-                : "Thu thập tất cả"}
+                : "Thu thập"}
             </Button>
           </div>
         </div>
@@ -441,6 +450,9 @@ export function QueueTab({ categories, onCompleted }: QueueTabProps) {
             <Table className="table-fixed w-full">
               <TableHeader>
                 <TableRow className="border-b border-border/60 bg-muted/40 hover:bg-muted/40">
+                  <TableHead className="w-14 text-center text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    STT
+                  </TableHead>
                   <TableHead className="pl-4 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
                     Địa chỉ liên kết
                   </TableHead>
@@ -452,14 +464,14 @@ export function QueueTab({ categories, onCompleted }: QueueTabProps) {
               <TableBody>
                 {approvedUrls.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={2} className="py-10 text-center">
+                    <TableCell colSpan={3} className="py-10 text-center">
                       <Empty className="border-0 p-0">
                         <EmptyMedia variant="icon" className="h-10 w-10 rounded-full bg-muted text-muted-foreground">
                           <ListTree className="h-5 w-5" />
                         </EmptyMedia>
                         <EmptyHeader>
                           <EmptyTitle className="text-sm font-medium text-muted-foreground">
-                            Hàng đợi hiện đang trống
+                            Chưa có URL được duyệt
                           </EmptyTitle>
                         </EmptyHeader>
                       </Empty>
@@ -469,7 +481,10 @@ export function QueueTab({ categories, onCompleted }: QueueTabProps) {
                   paginatedQueueUrls.map((url, i) => {
                     const { domain, path } = formatQueueUrl(url)
                     return (
-                      <TableRow key={url || i} className="transition-colors hover:bg-slate-50/60">
+                      <TableRow key={url || i} className="transition-colors hover:bg-muted/50">
+                        <TableCell className="w-14 text-center text-xs font-medium text-slate-500">
+                          {(queuePage - 1) * queuePageSize + i + 1}
+                        </TableCell>
                         <TableCell className="py-2.5 pl-4 font-mono text-xs">
                           <a
                             href={url}
@@ -480,7 +495,7 @@ export function QueueTab({ categories, onCompleted }: QueueTabProps) {
                           >
                             {domain ? (
                               <>
-                                <span className="text-slate-500 font-semibold shrink-0">{domain}</span>
+                                <span className="text-muted-foreground font-semibold shrink-0">{domain}</span>
                                 <span className="text-muted truncate">{path}</span>
                               </>
                             ) : (
@@ -496,7 +511,7 @@ export function QueueTab({ categories, onCompleted }: QueueTabProps) {
                             onClick={() => handleRemoveQueueItem(url)}
                             disabled={Boolean(removingUrl) || isStartingQueue || isSessionRunning}
                             loading={removingUrl === url}
-                            className="h-7 w-7 rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition-colors mx-auto"
+                            className="h-7 w-7 rounded-lg text-rose-500 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/50 dark:hover:text-rose-400 mx-auto"
                             title="Xóa liên kết này khỏi hàng đợi"
                             aria-label="Xóa liên kết khỏi hàng đợi"
                           >

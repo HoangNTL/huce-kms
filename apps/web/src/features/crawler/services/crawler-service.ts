@@ -7,13 +7,32 @@ import type {
   DiscoverResult,
   QueueResponse,
   ApproveQueuePayload,
+  IngestArtifactResponse,
   IngestPayload,
   StartQueuePayload,
   StartQueueResponse,
   SessionDetailData,
+  CrawlSource,
+  CrawlSourcePayload,
 } from "../types"
 
 export const crawlerService = {
+  async getSources(): Promise<CrawlSource[]> {
+    return apiClient.get<CrawlSource[]>("/crawler/sources")
+  },
+
+  async createSource(payload: CrawlSourcePayload): Promise<CrawlSource> {
+    return apiClient.post<CrawlSource>("/crawler/sources", payload)
+  },
+
+  async updateSource(id: string, payload: Partial<CrawlSourcePayload>): Promise<CrawlSource> {
+    return apiClient.patch<CrawlSource>(`/crawler/sources/${id}`, payload)
+  },
+
+  async deleteSource(id: string): Promise<{ id: string }> {
+    return apiClient.delete<{ id: string }>(`/crawler/sources/${id}`)
+  },
+
   async crawlDirect(payload: CrawlDirectPayload): Promise<CrawlDirectResult> {
     return apiClient.post<CrawlDirectResult>("/crawler/crawl", payload)
   },
@@ -45,6 +64,10 @@ export const crawlerService = {
     return apiClient.post<{ session_id: string; status: string }>(`/crawler/sessions/${sessionId}/cancel`)
   },
 
+  async resumeSession(sessionId: string): Promise<StartQueueResponse> {
+    return apiClient.post<StartQueueResponse>(`/crawler/sessions/${sessionId}/resume`)
+  },
+
   async clearQueue(): Promise<{ approved_total: number; approved_urls: string[] }> {
     return apiClient.delete<{ approved_total: number; approved_urls: string[] }>("/crawler/queue")
   },
@@ -55,8 +78,8 @@ export const crawlerService = {
     })
   },
 
-  async ingest(payload: IngestPayload): Promise<Record<string, unknown>> {
-    return apiClient.post<Record<string, unknown>>("/crawler/ingest", payload)
+  async ingest(payload: IngestPayload): Promise<IngestArtifactResponse> {
+    return apiClient.post<IngestArtifactResponse>("/crawler/ingest", payload)
   },
 
   async getSessions(): Promise<Array<Record<string, unknown>>> {

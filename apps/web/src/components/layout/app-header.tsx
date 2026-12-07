@@ -38,6 +38,9 @@ export function AppHeader() {
     if (pathname.includes("/admin/categories")) return "Danh mục"
     if (pathname.includes("/admin/documents/")) return "Chi tiết tài liệu"
     if (pathname.includes("/admin/documents")) return "Tài liệu"
+    if (pathname.startsWith(`${ROUTES.ADMIN.CRAWLER}/sessions/`)) return "Chi tiết phiên"
+    if (pathname === ROUTES.ADMIN.CRAWLER_SOURCES) return "Nguồn thu thập"
+    if (pathname === ROUTES.ADMIN.CRAWLER_HISTORY) return "Lịch sử thu thập"
     if (pathname.includes("/admin/crawler")) return "Thu thập dữ liệu"
     if (pathname.includes("/admin/profile") || pathname === "/profile") return "Tài khoản"
     return "Tổng quan"
@@ -88,19 +91,35 @@ export function AppHeader() {
                       </BreadcrumbPage>
                     </BreadcrumbItem>
                   </>
-                ) : pathname.includes("/admin/crawler/sessions/") ? (
+                ) : pathname.startsWith(ROUTES.ADMIN.CRAWLER) ? (
                   <>
                     <BreadcrumbItem>
                       <BreadcrumbLink render={<Link href={ROUTES.ADMIN.CRAWLER} />}>
                         Thu thập dữ liệu
                       </BreadcrumbLink>
                     </BreadcrumbItem>
-                    <BreadcrumbSeparator />
-                    <BreadcrumbItem>
-                      <BreadcrumbPage className="font-medium text-heading">
-                        Chi tiết phiên
-                      </BreadcrumbPage>
-                    </BreadcrumbItem>
+                    {pathname !== ROUTES.ADMIN.CRAWLER && (
+                      <>
+                        <BreadcrumbSeparator />
+                        {pathname.startsWith(`${ROUTES.ADMIN.CRAWLER}/sessions/`) && (
+                          <>
+                            <BreadcrumbItem>
+                              <BreadcrumbLink
+                                render={<Link href={ROUTES.ADMIN.CRAWLER_HISTORY} />}
+                              >
+                                Lịch sử
+                              </BreadcrumbLink>
+                            </BreadcrumbItem>
+                            <BreadcrumbSeparator />
+                          </>
+                        )}
+                        <BreadcrumbItem>
+                          <BreadcrumbPage className="font-medium text-heading">
+                            {getBreadcrumb()}
+                          </BreadcrumbPage>
+                        </BreadcrumbItem>
+                      </>
+                    )}
                   </>
                 ) : (
                   <BreadcrumbItem>
