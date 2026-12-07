@@ -102,7 +102,7 @@ async def login(
             action="auth.login_failed",
             target_type="user",
             target_id=payload.username,
-            extra={"reason": exc.code},
+            extra={"reason": exc.error_code},
             request=request,
         )
         raise
