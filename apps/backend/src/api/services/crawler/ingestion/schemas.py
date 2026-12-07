@@ -27,6 +27,9 @@ class IngestItemResult(BaseModel):
     source_url: str
     status: Literal["uploaded", "indexed", "skipped", "failed"]
     chunks_count: int = 0
+    version: int = 1
+    previous_document_id: UUID | None = None
+    needs_indexing: bool = False
     error: str | None = None
 
 

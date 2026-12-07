@@ -1,9 +1,11 @@
 import asyncio
-from collections.abc import Awaitable, Callable
 import hashlib
 import logging
+import re
+import shutil
 import time
-from datetime import datetime, timezone
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -17,6 +19,7 @@ from api.services.crawler.core.html_cleaner import HtmlCleaner
 from api.services.crawler.core.link_discoverer import LinkDiscoverer
 from api.services.crawler.core.markdown_converter import MarkdownConverter
 from api.services.crawler.deduplicator import Deduplicator
+from api.services.crawler.exceptions import CrawlerException
 from api.services.crawler.schemas import (
     BatchCrawlResult,
     CrawledMediaItem,
@@ -71,7 +74,10 @@ class CrawlerCoreEngine:
                     "url": link.url,
                     "dest_dir": dest_dir,
                     "media_type": media_type,
-                    "url_validator": self.fetcher.validate_url,
+                    "max_size_mb": settings.CRAWLER_MAX_FILE_SIZE_MB,
+                    "url_validator": self.fetcher.validate_crawl_url,
+                    "max_retries": settings.CRAWLER_MAX_RETRIES,
+                    "retry_waiter": self.fetcher.wait_before_retry,
                 }
                 if include_preferred_name:
                     kwargs["preferred_name"] = link.title
@@ -90,7 +96,7 @@ class CrawlerCoreEngine:
                     )
                 )
                 media_mapping[link.url] = f"./{folder}/{res.file_name}"
-            except Exception as e:
+            except (CrawlerException, OSError, httpx.HTTPError, ValueError) as e:
                 err_msg = f"Failed to download {media_type} '{link.url}': {e}"
                 logger.warning(err_msg)
                 errors.append(err_msg)
@@ -115,13 +121,67 @@ class CrawlerCoreEngine:
         url: str,
         skip_media: bool = False,
         session_id: str | None = None,
+        conditional_headers: dict[str, str] | None = None,
     ) -> CrawlResult:
         """Execute full crawl pipeline for a single target URL."""
         start_time = time.perf_counter()
         errors: list[str] = []
 
         # 1. Fetch URL (HTML or direct binary document such as PDF/DOCX/XLSX)
-        fetch_res = await self.fetcher.fetch_html(url)
+        validators = conditional_headers or {}
+        fetch_res = await self.fetcher.fetch_html(
+            url,
+            etag=validators.get("etag"),
+            last_modified=validators.get("last_modified"),
+            validator_url=validators.get("validator_url"),
+        )
+        if fetch_res.not_modified:
+            page_dir = self.storage.get_page_dir(url)
+            content_path = page_dir / "content.md"
+            metadata_path = page_dir / "metadata.json"
+            try:
+                existing_metadata = PageMetadata.model_validate_json(
+                    await asyncio.to_thread(metadata_path.read_text, encoding="utf-8")
+                )
+                if not content_path.is_file():
+                    raise OSError("Cached crawl content is missing.")
+                for media_item in existing_metadata.media.pdfs + existing_metadata.media.images:
+                    if media_item.status != "success":
+                        continue
+                    relative_path = Path(media_item.local_path)
+                    if relative_path.is_absolute() or ".." in relative_path.parts:
+                        raise OSError("Cached crawl media path is invalid.")
+                    if not (page_dir / relative_path).is_file():
+                        raise OSError(f"Cached crawl media is missing: {relative_path}.")
+            except (OSError, ValueError):
+                logger.warning("Received 304 for '%s' but local artifacts are unavailable; fetching without validators.", url)
+                fetch_res = await self.fetcher.fetch_html(url)
+                if fetch_res.not_modified:
+                    raise CrawlerException(
+                        f"Server returned 304 for '{url}' without usable local crawl artifacts.",
+                        url=url,
+                    )
+            else:
+                duration = round(time.perf_counter() - start_time, 2)
+                return CrawlResult(
+                    url=url,
+                    status="success",
+                    title=existing_metadata.content.title,
+                    page_hash=page_dir.name,
+                    artifact_dir=page_dir,
+                    markdown_path=content_path,
+                    metadata_path=metadata_path,
+                    pdf_count=sum(item.status == "success" for item in existing_metadata.media.pdfs),
+                    image_count=sum(item.status == "success" for item in existing_metadata.media.images),
+                    duration_seconds=duration,
+                    final_url=fetch_res.final_url,
+                    content_hash=existing_metadata.content.content_hash,
+                    etag=fetch_res.etag,
+                    last_modified=fetch_res.last_modified,
+                    http_status=fetch_res.status_code,
+                    not_modified=True,
+                )
+
         final_url = fetch_res.final_url
         domain = urlsplit(final_url).netloc.lower()
         content_type = getattr(fetch_res, "content_type", "text/html") or "text/html"
@@ -136,6 +196,8 @@ class CrawlerCoreEngine:
                 content_type=content_type,
                 raw_bytes=raw_bytes,
                 start_time=start_time,
+                etag=fetch_res.etag,
+                last_modified=fetch_res.last_modified,
             )
 
         raw_html = fetch_res.html
@@ -150,10 +212,14 @@ class CrawlerCoreEngine:
         # 4. Discover media links (PDFs and genuine content images)
         discovered_media = LinkDiscoverer.discover(cleaned_res.soup, final_url)
 
-        # 5. Prepare page directory
+        # 5. Prepare page directory and clear stale media artifacts
         page_dir = self.storage.prepare_page_dir(url)
         pdfs_dir = page_dir / "pdfs"
         images_dir = page_dir / "images"
+        for media_dir in (pdfs_dir, images_dir):
+            if media_dir.exists():
+                await asyncio.to_thread(shutil.rmtree, media_dir)
+            media_dir.mkdir(parents=True, exist_ok=True)
 
         # 6. Download media attachments
         crawled_pdfs: list[CrawledMediaItem] = []
@@ -190,7 +256,7 @@ class CrawlerCoreEngine:
                 )
 
         # 7. Convert HTML to clean Markdown with local media rewrites
-        crawled_at = datetime.now(timezone.utc).isoformat()
+        crawled_at = datetime.now(UTC).isoformat()
         markdown_content = MarkdownConverter.convert(
             html=str(cleaned_res.soup),
             title=title,
@@ -210,7 +276,14 @@ class CrawlerCoreEngine:
 
         # Note: OCR enrichment for scanned images is deferred to the Ingestion phase
         # to ensure fast crawling speeds, avoid API timeout, and prevent quota waste on discarded drafts.
-        content_hash = Deduplicator.compute_content_hash(markdown_content)
+        hashable_markdown = re.sub(
+            r"^- \*\*Ngày crawl:\*\*[^\n]*\n?",
+            "",
+            markdown_content,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        content_hash = Deduplicator.compute_content_hash(hashable_markdown)
 
         # 8. Create PageMetadata manifest
         crawl_status = "partial" if errors else "success"
@@ -262,6 +335,11 @@ class CrawlerCoreEngine:
             pdf_count=successful_pdfs,
             image_count=successful_images,
             duration_seconds=duration,
+            final_url=final_url,
+            content_hash=content_hash,
+            etag=fetch_res.etag,
+            last_modified=fetch_res.last_modified,
+            http_status=fetch_res.status_code,
             errors=errors,
         )
 
@@ -274,6 +352,8 @@ class CrawlerCoreEngine:
         content_type: str,
         raw_bytes: bytes,
         start_time: float,
+        etag: str | None = None,
+        last_modified: str | None = None,
     ) -> CrawlResult:
         """Persist a crawled URL that returned a direct PDF/DOCX/XLSX or image file instead of HTML."""
         ext_map = {
@@ -301,13 +381,16 @@ class CrawlerCoreEngine:
             raise ValueError(f"Unsupported or invalid binary payload from '{final_url}' ({content_type}).")
 
         page_dir = self.storage.prepare_page_dir(url)
+        for media_dir in (page_dir / "pdfs", page_dir / "images"):
+            if media_dir.exists():
+                await asyncio.to_thread(shutil.rmtree, media_dir)
+            media_dir.mkdir(parents=True, exist_ok=True)
         target_dir = page_dir / folder
-        target_dir.mkdir(parents=True, exist_ok=True)
         dest_file = target_dir / safe_name
         dest_file.write_bytes(raw_bytes)
 
         file_hash = f"sha256:{hashlib.sha256(raw_bytes).hexdigest()}"
-        crawled_at = datetime.now(timezone.utc).isoformat()
+        crawled_at = datetime.now(UTC).isoformat()
         title = Path(safe_name).stem.replace("_", " ").strip() or safe_name
 
         media_item = CrawledMediaItem(
@@ -332,6 +415,7 @@ class CrawlerCoreEngine:
             f"---\n\n"
             f"{body_section}"
         )
+        content_hash = file_hash
         metadata = PageMetadata(
             source=PageSourceMeta(url=url, canonical_url=final_url, domain=domain, type="file"),
             content=PageContentMeta(
@@ -339,7 +423,7 @@ class CrawlerCoreEngine:
                 published_at=None,
                 crawled_at=crawled_at,
                 markdown_file="content.md",
-                content_hash=Deduplicator.compute_content_hash(markdown_content),
+                content_hash=content_hash,
             ),
             media=PageMediaMeta(
                 pdfs=[] if is_image else [media_item],
@@ -364,6 +448,11 @@ class CrawlerCoreEngine:
             pdf_count=0 if is_image else 1,
             image_count=1 if is_image else 0,
             duration_seconds=round(time.perf_counter() - start_time, 2),
+            final_url=final_url,
+            content_hash=content_hash,
+            etag=etag,
+            last_modified=last_modified,
+            http_status=status_code,
             errors=[],
         )
 
@@ -374,11 +463,17 @@ class CrawlerCoreEngine:
         skip_media: bool = False,
         session_id: str | None = None,
         on_item_completed: Callable[[CrawlResult, int, int], Awaitable[None]] | None = None,
+        conditional_headers_by_url: dict[str, dict[str, str]] | None = None,
     ) -> BatchCrawlResult:
         """Crawl a batch of URLs with bounded concurrency, real-time progress callbacks, and session record keeping."""
-        started_at = datetime.now(timezone.utc).isoformat()
+        if len(urls) > settings.CRAWLER_MAX_URLS_PER_SESSION:
+            raise ValueError(
+                f"Crawl session has {len(urls)} URLs; the maximum is "
+                f"{settings.CRAWLER_MAX_URLS_PER_SESSION}."
+            )
+        started_at = datetime.now(UTC).isoformat()
         start_time = time.perf_counter()
-        active_session_id = session_id or datetime.now(timezone.utc).strftime("%Y-%m-%d_%H%M%S")
+        active_session_id = session_id or datetime.now(UTC).strftime("%Y-%m-%d_%H%M%S")
 
         # Initial in-progress session record
         initial_session_info = {
@@ -409,11 +504,12 @@ class CrawlerCoreEngine:
                         url=target_url,
                         skip_media=skip_media,
                         session_id=active_session_id,
+                        conditional_headers=(conditional_headers_by_url or {}).get(target_url),
                     )
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    logger.error("Failed crawling %s in batch: %s", target_url, exc, exc_info=True)
+                    logger.exception("Failed crawling %s in batch", target_url)
                     page_dir = self.storage.get_page_dir(target_url)
                     res = CrawlResult(
                         url=target_url,
@@ -449,7 +545,7 @@ class CrawlerCoreEngine:
                 if on_item_completed:
                     try:
                         await on_item_completed(res, completed_count, len(urls))
-                    except Exception as cb_err:
+                    except Exception as cb_err:  # noqa: BLE001 - callback failures must not fail a completed crawl.
                         logger.warning("Error in on_item_completed callback: %s", cb_err)
 
                 return res
@@ -469,7 +565,7 @@ class CrawlerCoreEngine:
                 "session_id": active_session_id,
                 "status": "cancelled",
                 "started_at": started_at,
-                "completed_at": datetime.now(timezone.utc).isoformat(),
+                "completed_at": datetime.now(UTC).isoformat(),
                 "duration_seconds": round(time.perf_counter() - start_time, 2),
                 "total_urls": len(urls),
                 "completed_urls": completed_count,
@@ -483,7 +579,7 @@ class CrawlerCoreEngine:
             )
             raise
 
-        completed_at = datetime.now(timezone.utc).isoformat()
+        completed_at = datetime.now(UTC).isoformat()
         duration_seconds = round(time.perf_counter() - start_time, 2)
 
         session_info = {

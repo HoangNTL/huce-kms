@@ -1,9 +1,12 @@
+import asyncio
 import hashlib
+import inspect
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO, ClassVar
 from urllib.parse import unquote, urlsplit
 
 import httpx
@@ -11,6 +14,15 @@ import httpx
 from api.services.crawler.exceptions import MediaDownloadException
 
 logger = logging.getLogger("huce_kms.crawler.downloader")
+
+
+async def _write_chunk_async(file_obj: BinaryIO, chunk: bytes) -> None:
+    write_task = asyncio.create_task(asyncio.to_thread(file_obj.write, chunk))
+    try:
+        await asyncio.shield(write_task)
+    except asyncio.CancelledError:
+        await write_task
+        raise
 
 
 @dataclass
@@ -29,7 +41,9 @@ class DownloadedFileResult:
 class FileDownloader:
     """Handles async streaming download, file sanitization, signature validation, and hashing."""
 
-    SIGNATURES = {
+    MAX_INTERSTITIAL_BYTES = 512 * 1024  # 512 KB cap for Google Drive HTML interstitials
+
+    SIGNATURES: ClassVar[dict[str, list[bytes]]] = {
         "pdf": [b"%PDF"],
         "docx": [b"PK\x03\x04"],
         "xlsx": [b"PK\x03\x04"],
@@ -90,8 +104,10 @@ class FileDownloader:
         media_type: str,
         max_size_mb: int = 20,
         preferred_name: str | None = None,
-        url_validator: Callable[[str], bool] | None = None,
+        url_validator: Callable[[str], bool | Awaitable[bool]] | None = None,
         max_redirects: int = 5,
+        max_retries: int = 0,
+        retry_waiter: Callable[[int, str | None], Awaitable[None]] | None = None,
     ) -> DownloadedFileResult:
         """Stream download a file, enforcing size limits and calculating SHA-256 on the fly with safe redirect checks."""
         dest_dir.mkdir(parents=True, exist_ok=True)
@@ -116,43 +132,83 @@ class FileDownloader:
 
         hasher = hashlib.sha256()
         total_bytes = 0
-        header_checked = False
         mime_type = "application/octet-stream"
 
         try:
             current_url = url
             stream_ctx = None
             response = None
-
-            for _ in range(max_redirects + 1):
-                if url_validator:
-                    url_validator(current_url)
-
-                stream_ctx = client.stream("GET", current_url, follow_redirects=False)
-                response = await stream_ctx.__aenter__()
-
-                if response.is_redirect:
-                    location = response.headers.get("Location")
-                    await stream_ctx.__aexit__(None, None, None)
-                    stream_ctx = None
-                    if not location:
-                        raise MediaDownloadException(
-                            f"Redirect {response.status_code} missing Location header.",
-                            url=current_url,
-                        )
-                    current_url = str(response.url.join(location))
-                    continue
-
-                break
-            else:
-                if stream_ctx:
-                    await stream_ctx.__aexit__(None, None, None)
-                raise MediaDownloadException(
-                    f"Too many redirects (exceeded limit of {max_redirects}) for '{url}'.",
-                    url=url,
-                )
-
             try:
+                for attempt in range(max_retries + 1):
+                    current_url = url
+                    retry_request = False
+                    try:
+                        for _ in range(max_redirects + 1):
+                            if url_validator:
+                                validation_result = url_validator(current_url)
+                                if inspect.isawaitable(validation_result):
+                                    await validation_result
+
+                            pending_ctx = client.stream("GET", current_url, follow_redirects=False)
+                            response = await pending_ctx.__aenter__()
+                            stream_ctx = pending_ctx
+
+                            if response.is_redirect:
+                                location = response.headers.get("Location")
+                                ctx_to_close = stream_ctx
+                                stream_ctx = None
+                                await ctx_to_close.__aexit__(None, None, None)
+                                if not location:
+                                    raise MediaDownloadException(
+                                        f"Redirect {response.status_code} missing Location header.",
+                                        url=current_url,
+                                    )
+                                current_url = str(response.url.join(location))
+                                continue
+
+                            if response.status_code == 429 or response.status_code >= 500:
+                                retry_after = response.headers.get("Retry-After")
+                                ctx_to_close = stream_ctx
+                                stream_ctx = None
+                                await ctx_to_close.__aexit__(None, None, None)
+                                if attempt >= max_retries:
+                                    raise MediaDownloadException(
+                                        f"HTTP {response.status_code} while downloading file.",
+                                        url=current_url,
+                                    )
+                                if retry_waiter is not None:
+                                    await retry_waiter(attempt, retry_after)
+                                retry_request = True
+                                break
+
+                            break
+                        else:
+                            if stream_ctx is not None:
+                                ctx_to_close = stream_ctx
+                                stream_ctx = None
+                                await ctx_to_close.__aexit__(None, None, None)
+                            raise MediaDownloadException(
+                                f"Too many redirects (exceeded limit of {max_redirects}) for '{url}'.",
+                                url=url,
+                            )
+                    except httpx.HTTPError:
+                        if stream_ctx is not None:
+                            ctx_to_close = stream_ctx
+                            stream_ctx = None
+                            await ctx_to_close.__aexit__(None, None, None)
+                        if attempt >= max_retries:
+                            raise
+                        if retry_waiter is not None:
+                            await retry_waiter(attempt, None)
+                        retry_request = True
+
+                    if retry_request:
+                        continue
+                    break
+
+                if response is None or stream_ctx is None:
+                    raise MediaDownloadException("No response was received from the file server.", url=url)
+
                 if response.status_code >= 400:
                     raise MediaDownloadException(
                         f"HTTP {response.status_code} while downloading file.",
@@ -160,6 +216,15 @@ class FileDownloader:
                     )
 
                 mime_type = response.headers.get("Content-Type", mime_type).split(";")[0].strip()
+
+                content_length_hdr = response.headers.get("Content-Length")
+                if content_length_hdr and content_length_hdr.strip().isdigit():
+                    declared_size = int(content_length_hdr.strip())
+                    if declared_size > max_bytes:
+                        raise MediaDownloadException(
+                            f"File size ({declared_size} bytes) exceeds maximum allowed limit ({max_size_mb}MB).",
+                            url=current_url,
+                        )
 
                 # Extract more descriptive filename from Content-Disposition if present
                 cd_header = response.headers.get("Content-Disposition", "")
@@ -185,12 +250,15 @@ class FileDownloader:
                                 c += 1
                             target_path = new_target
 
-                stream_iterator = response.aiter_bytes(chunk_size=8192)
-                first_chunk = None
+                stream_iterator = response.aiter_bytes(chunk_size=65536)
+                header_buf = bytearray()
                 async for chunk in stream_iterator:
-                    if chunk:
-                        first_chunk = chunk
+                    if not chunk:
+                        continue
+                    header_buf.extend(chunk)
+                    if len(header_buf) >= 32:
                         break
+                first_chunk = bytes(header_buf)
 
                 if not first_chunk:
                     raise MediaDownloadException("Received empty file stream.", url=current_url)
@@ -198,11 +266,24 @@ class FileDownloader:
                 # Handle Google Drive HTML virus scan warning / confirmation interstitial
                 if (
                     media_type == "pdf"
-                    and (first_chunk.startswith(b"<!DOCTYPE") or first_chunk.startswith(b"<html"))
+                    and first_chunk.startswith((b"<!DOCTYPE", b"<html"))
                     and ("drive.google.com" in current_url or "googleusercontent.com" in current_url)
                 ):
-                    # Collect full interstitial to extract confirm token
-                    interstitial_bytes = first_chunk + await response.aread()
+                    # Collect bounded interstitial bytes to extract confirm token without exhausting RAM
+                    interstitial_cap = min(cls.MAX_INTERSTITIAL_BYTES, max_bytes)
+                    interstitial_chunks = [first_chunk[:interstitial_cap]]
+                    interstitial_len = len(interstitial_chunks[0])
+                    async for extra_chunk in stream_iterator:
+                        if not extra_chunk:
+                            continue
+                        remaining = interstitial_cap - interstitial_len
+                        if remaining <= 0:
+                            break
+                        interstitial_chunks.append(extra_chunk[:remaining])
+                        interstitial_len += min(len(extra_chunk), remaining)
+                        if interstitial_len >= interstitial_cap:
+                            break
+                    interstitial_bytes = b"".join(interstitial_chunks)
                     html_text = interstitial_bytes.decode("utf-8", errors="ignore")
                     confirm_match = re.search(r'confirm=([a-zA-Z0-9_-]+)', html_text) or re.search(
                         r'name="confirm"\s+value="([a-zA-Z0-9_-]+)"', html_text
@@ -212,8 +293,9 @@ class FileDownloader:
                         sep = "&" if "?" in current_url else "?"
                         confirm_url = f"{current_url}{sep}confirm={confirm_token}"
                         logger.info("Found Google Drive download confirm token. Retrying with confirm token...")
-                        await stream_ctx.__aexit__(None, None, None)
+                        ctx_to_close = stream_ctx
                         stream_ctx = None
+                        await ctx_to_close.__aexit__(None, None, None)
                         return await cls.download_file_stream(
                             client=client,
                             url=confirm_url,
@@ -223,6 +305,8 @@ class FileDownloader:
                             preferred_name=preferred_name,
                             url_validator=url_validator,
                             max_redirects=max_redirects,
+                            max_retries=max_retries,
+                            retry_waiter=retry_waiter,
                         )
 
                 if not cls.validate_signature(first_chunk[:32], media_type, file_name=target_path.name):
@@ -240,8 +324,9 @@ class FileDownloader:
 
                 hasher.update(first_chunk)
 
-                with open(target_path, "wb") as f:
-                    f.write(first_chunk)
+                file_obj = await asyncio.to_thread(target_path.open, "wb")
+                try:
+                    await _write_chunk_async(file_obj, first_chunk)
                     async for chunk in stream_iterator:
                         if not chunk:
                             continue
@@ -254,9 +339,11 @@ class FileDownloader:
                             )
 
                         hasher.update(chunk)
-                        f.write(chunk)
+                        await _write_chunk_async(file_obj, chunk)
+                finally:
+                    await asyncio.to_thread(file_obj.close)
             finally:
-                if stream_ctx:
+                if stream_ctx is not None:
                     await stream_ctx.__aexit__(None, None, None)
 
             file_hash = f"sha256:{hasher.hexdigest()}"
@@ -269,12 +356,13 @@ class FileDownloader:
                 status="success",
             )
 
-        except Exception as e:
-            # Clean up partial file on failure
+        except BaseException as e:
+            # Clean up partial file on failure or cancellation
             if target_path.exists():
                 try:
                     target_path.unlink()
-                except Exception:
-                    pass
-            logger.warning("Failed to download media '%s': %s", url, e)
+                except OSError as cleanup_error:
+                    logger.warning("Failed to remove partial download '%s': %s", target_path, cleanup_error)
+            if isinstance(e, Exception):
+                logger.warning("Failed to download media '%s': %s", url, e)
             raise

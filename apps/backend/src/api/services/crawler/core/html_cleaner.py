@@ -1,7 +1,7 @@
-import re
 from dataclasses import dataclass
-from bs4 import BeautifulSoup, Tag
+
 import trafilatura
+from bs4 import BeautifulSoup, Tag
 
 
 @dataclass
@@ -62,6 +62,7 @@ class HtmlCleaner:
     ]
 
     CONTENT_CANDIDATE_SELECTORS = [
+        ".bodytext",
         ".post-content-area",
         ".entry-content",
         ".post-content",
@@ -106,6 +107,9 @@ class HtmlCleaner:
                 break
 
         if content_element is not None:
+            for attachment_section in soup.select(".news-download-file"):
+                if attachment_section not in content_element.descendants:
+                    content_element.append(attachment_section)
             cleaned_html = str(content_element)
             return CleanedHtmlResult(
                 main_content_html=cleaned_html,

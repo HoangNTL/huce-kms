@@ -68,6 +68,8 @@ class CrawlArtifactReader:
 
         payloads: list[IngestPagePayload] = []
         for item in results_data:
+            if item.get("not_modified"):
+                continue
             if item.get("status") in ("success", "partial"):
                 art_dir_str = item.get("artifact_dir")
                 if art_dir_str:
@@ -75,7 +77,7 @@ class CrawlArtifactReader:
                     if art_dir.exists():
                         try:
                             payloads.append(cls.read_page(art_dir))
-                        except Exception as e:
+                        except (CrawlerException, OSError, UnicodeError, ValueError) as e:
                             logger.warning("Could not read page payload from '%s': %s", art_dir, e)
 
         return payloads

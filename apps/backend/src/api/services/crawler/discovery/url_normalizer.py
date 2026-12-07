@@ -1,7 +1,8 @@
 import logging
-from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import urljoin, urlsplit
 
 from api.core.config import settings
+from api.services.crawler.deduplicator import TRACKING_QUERY_PARAMS, canonicalize_url
 
 logger = logging.getLogger("huce_kms.crawler.normalizer")
 
@@ -9,17 +10,7 @@ logger = logging.getLogger("huce_kms.crawler.normalizer")
 class UrlNormalizer:
     """Canonicalizes, cleans tracking tags, and enforces domain allowlists on URLs."""
 
-    TRACKING_QUERY_PARAMS = {
-        "utm_source",
-        "utm_medium",
-        "utm_campaign",
-        "utm_term",
-        "utm_content",
-        "fbclid",
-        "gclid",
-        "_ga",
-        "ref",
-    }
+    TRACKING_QUERY_PARAMS = TRACKING_QUERY_PARAMS
 
     def __init__(self, allowed_domains: list[str] | None = None):
         self.allowed_domains = allowed_domains or settings.CRAWLER_ALLOWED_DOMAINS
@@ -41,7 +32,7 @@ class UrlNormalizer:
         1. Resolve relative paths against base_url.
         2. Enforce http/https.
         3. Check allowed domain.
-        4. Strip tracking query parameters and fragment.
+        4. Canonicalize via shared canonicalize_url (strip tracking params, fragment, default port, trailing slash).
         5. Return canonical string or None if invalid.
         """
         if not url:
@@ -57,6 +48,7 @@ class UrlNormalizer:
 
         try:
             parsed = urlsplit(clean_url)
+            _ = parsed.port
         except Exception:
             return None
 
@@ -68,19 +60,4 @@ class UrlNormalizer:
         if not hostname or not self.is_allowed_domain(hostname):
             return None
 
-        # Normalize path: strip trailing slash unless path is just "/"
-        path = parsed.path.rstrip("/")
-        if not path:
-            path = "/"
-
-        # Filter out tracking query params
-        filtered_query: list[tuple[str, str]] = []
-        if parsed.query:
-            for k, v in parse_qsl(parsed.query, keep_blank_values=True):
-                if k.lower() not in self.TRACKING_QUERY_PARAMS:
-                    filtered_query.append((k, v))
-
-        query_str = urlencode(sorted(filtered_query)) if filtered_query else ""
-
-        # Drop fragment
-        return urlunsplit((scheme, hostname.lower(), path, query_str, ""))
+        return canonicalize_url(clean_url)

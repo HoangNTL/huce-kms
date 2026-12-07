@@ -1,7 +1,7 @@
 import unittest
+
 from api.core.config import settings
-from api.services.crawler.schemas import CrawlResult, PageMetadata, CrawledMediaItem
-from api.services.crawler.exceptions import SSRFBlockedException
+from api.services.crawler.schemas import CrawlResult, PageMetadata
 
 
 class TestCrawlerSchemas(unittest.TestCase):
@@ -10,6 +10,7 @@ class TestCrawlerSchemas(unittest.TestCase):
         self.assertEqual(settings.CRAWLER_MAX_FILE_SIZE_MB, 20)
         self.assertEqual(settings.CRAWLER_REQUEST_TIMEOUT, 15)
         self.assertEqual(settings.CRAWLER_MAX_RETRIES, 2)
+        self.assertEqual(settings.CRAWLER_MAX_URLS_PER_SESSION, 500)
 
     def test_page_metadata_serialization(self):
         meta = PageMetadata(
@@ -45,7 +46,10 @@ class TestCrawlerSchemas(unittest.TestCase):
         self.assertEqual(result.pdf_count + result.image_count, 3)
 
     def test_discovery_result_source_type(self):
-        from api.services.crawler.discovery.schemas import DiscoveryResult, DiscoveredItem
+        from api.services.crawler.discovery.schemas import (
+            DiscoveredItem,
+            DiscoveryResult,
+        )
         res = DiscoveryResult(
             source_url="https://ctsv.huce.edu.vn",
             source_type="html",

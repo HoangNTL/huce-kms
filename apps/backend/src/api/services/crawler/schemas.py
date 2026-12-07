@@ -1,9 +1,10 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
+
 from pydantic import BaseModel, Field
 
-from api.constants.enums import CrawlerMediaType, PageCrawlStatus
+from api.constants.enums import CrawlerMediaType
 
 
 class CrawledMediaItem(BaseModel):
@@ -34,7 +35,7 @@ class PageContentMeta(BaseModel):
 
     title: str
     published_at: str | None = None
-    crawled_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    crawled_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     markdown_file: str = "content.md"
     content_hash: str
 
@@ -85,7 +86,7 @@ class PageMetadata(BaseModel):
             data["content"] = PageContentMeta(
                 title=title,
                 published_at=published_at,
-                crawled_at=crawled_at or datetime.now(timezone.utc).isoformat(),
+                crawled_at=crawled_at or datetime.now(UTC).isoformat(),
                 markdown_file=markdown_file,
                 content_hash=content_hash,
             )
@@ -105,6 +106,12 @@ class CrawlResult(BaseModel):
     pdf_count: int = 0
     image_count: int = 0
     duration_seconds: float = 0.0
+    final_url: str | None = None
+    content_hash: str | None = None
+    etag: str | None = None
+    last_modified: str | None = None
+    http_status: int | None = None
+    not_modified: bool = False
     errors: list[str] = Field(default_factory=list)
 
 

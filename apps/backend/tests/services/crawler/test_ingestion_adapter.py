@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
+from api.core.exceptions import BadRequestException
 from api.models.document import Document
 from api.schemas.document import DocumentResponse
 from api.services.crawler.ingestion.adapter import CrawlIngestionAdapter
@@ -157,6 +158,64 @@ class TestIngestionAdapter(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(results[1].status, "uploaded")
         self.assertEqual(results[1].file_type, "pdf")
 
+    async def test_selected_media_excludes_unselected_pdf_and_saves_selected_image(self):
+        images_dir = self.page_dir / "images"
+        images_dir.mkdir(parents=True, exist_ok=True)
+        (images_dir / "event-photo.jpg").write_bytes(b"image-bytes" * 2048)
+
+        with (
+            patch.object(CrawlIngestionAdapter, "_has_ocr_provider", return_value=False),
+            patch.object(CrawlIngestionAdapter, "is_scanned_document_image", return_value=False),
+        ):
+            results = await self.adapter.ingest_page(
+                self.page_dir,
+                auto_publish=False,
+                selected_media={("image", "event-photo.jpg")},
+            )
+
+        self.assertEqual([item.file_type for item in results], ["md"])
+        self.assertEqual(self.mock_doc_service.storage_service.upload_file.await_count, 2)
+        ingestion_data = json.loads((self.page_dir / "ingestion.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            ingestion_data["selected_media"],
+            [{"kind": "image", "file_name": "event-photo.jpg"}],
+        )
+        self.assertEqual(len(ingestion_data["assets"]), 1)
+
+    async def test_empty_media_selection_skips_all_attachments_and_images(self):
+        images_dir = self.page_dir / "images"
+        images_dir.mkdir(parents=True, exist_ok=True)
+        (images_dir / "event-photo.jpg").write_bytes(b"image-bytes" * 2048)
+        (self.page_dir / "content.md").write_text(
+            (self.page_dir / "content.md").read_text(encoding="utf-8")
+            + "\n\n![Ảnh minh họa](./images/event-photo.jpg)\n",
+            encoding="utf-8",
+        )
+
+        with patch.object(CrawlIngestionAdapter, "_has_ocr_provider", return_value=False):
+            results = await self.adapter.ingest_page(
+                self.page_dir,
+                auto_publish=False,
+                selected_media=set(),
+            )
+
+        self.assertEqual([item.file_type for item in results], ["md"])
+        self.mock_doc_service.storage_service.upload_file.assert_awaited_once()
+        ingestion_data = json.loads((self.page_dir / "ingestion.json").read_text(encoding="utf-8"))
+        self.assertEqual(ingestion_data["selected_media"], [])
+        self.assertEqual(ingestion_data["assets"], [])
+        stored_markdown = self.mock_doc_service.storage_service.upload_file.await_args.kwargs[
+            "file_bytes"
+        ].decode("utf-8")
+        self.assertNotIn("event-photo.jpg", stored_markdown)
+
+    async def test_selected_media_must_exist_in_crawled_page(self):
+        with self.assertRaises(BadRequestException):
+            await self.adapter.ingest_page(
+                self.page_dir,
+                selected_media={("image", "not-downloaded.jpg")},
+            )
+
     def test_is_meaningful_markdown_helper(self):
         stub = (
             "# Tiêu đề\n- **Nguồn:** https://abc.com\n- **Ngày crawl:** 2026-11-18\n---\n"
@@ -262,10 +321,53 @@ class TestIngestionAdapter(unittest.IsolatedAsyncioTestCase):
             patch("api.services.ai.managers.ocr_manager.ocr_manager.ocr_image_bytes", new_callable=AsyncMock) as ocr_mock,
         ):
             ocr_mock.return_value = "Thông báo lịch thi học kỳ II năm học 2025-2026 cho sinh viên toàn trường."
-            items = await self.adapter.ingest_page(img_page, auto_publish=False)
+            items = await self.adapter.ingest_page(
+            img_page,
+            auto_publish=False,
+            selected_media={("image", "notice_wide.png")},
+            )
 
         ocr_mock.assert_awaited_once()
         md_items = [it for it in items if it.file_type == "md"]
         self.assertEqual(len(md_items), 1)
         self.assertEqual(md_items[0].status, "uploaded")
+
+    async def test_ingest_page_with_default_selected_media_keeps_images(self):
+        images_dir = self.page_dir / "images"
+        images_dir.mkdir(parents=True, exist_ok=True)
+        (images_dir / "notice.jpg").write_bytes(b"image-bytes" * 2048)
+        (self.page_dir / "content.md").write_text(
+            (self.page_dir / "content.md").read_text(encoding="utf-8")
+            + "\n\n![Ảnh thông báo](./images/notice.jpg)\n",
+            encoding="utf-8",
+        )
+
+        with (
+            patch.object(CrawlIngestionAdapter, "_has_ocr_provider", return_value=False),
+            patch.object(CrawlIngestionAdapter, "is_scanned_document_image", return_value=False),
+        ):
+            results = await self.adapter.ingest_page(self.page_dir, auto_publish=False, selected_media=None)
+
+        self.assertEqual([item.file_type for item in results], ["md", "pdf"])
+        ingestion_data = json.loads((self.page_dir / "ingestion.json").read_text(encoding="utf-8"))
+        self.assertIn({"kind": "image", "file_name": "notice.jpg"}, ingestion_data["selected_media"])
+        self.assertEqual(len(ingestion_data["assets"]), 1)
+        md_upload_call = self.mock_doc_service.storage_service.upload_file.await_args_list[0]
+        self.assertIn("notice.jpg", md_upload_call.kwargs["file_bytes"].decode("utf-8"))
+
+    def test_remove_unselected_image_links_respects_path_boundary(self):
+        markdown = (
+            "Đoạn 1\n\n"
+            "![Keep](./images/my_img.png)\n\n"
+            "![Drop](./images/img.png)\n\n"
+            "![DropQuery](https://huce.edu.vn/images/img.png?v=1)\n"
+        )
+        cleaned = CrawlIngestionAdapter.remove_unselected_image_links(
+            markdown,
+            all_images=[Path("img.png"), Path("my_img.png")],
+            selected_images=[Path("my_img.png")],
+        )
+        self.assertIn("![Keep](./images/my_img.png)", cleaned)
+        self.assertNotIn("./images/img.png", cleaned)
+        self.assertNotIn("img.png?v=1", cleaned)
 

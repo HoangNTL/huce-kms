@@ -51,7 +51,13 @@ class TestIngestReader(unittest.TestCase):
         session_dir = self.base_dir / "sessions" / "sess_001"
         session_dir.mkdir(parents=True, exist_ok=True)
         results_data = [
-            {"artifact_dir": str(self.page_dir), "status": "success", "url": "https://ctsv.huce.edu.vn/tb-1"}
+            {"artifact_dir": str(self.page_dir), "status": "success", "url": "https://ctsv.huce.edu.vn/tb-1"},
+            {
+                "artifact_dir": str(self.page_dir),
+                "status": "success",
+                "not_modified": True,
+                "url": "https://ctsv.huce.edu.vn/tb-1",
+            },
         ]
         (session_dir / "results.json").write_text(json.dumps(results_data), encoding="utf-8")
 

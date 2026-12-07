@@ -1,6 +1,7 @@
 import unittest
-from api.services.crawler.core.html_cleaner import HtmlCleaner
+
 from api.services.crawler.core.extractor import HtmlExtractor
+from api.services.crawler.core.html_cleaner import HtmlCleaner
 
 SAMPLE_HTML = """
 <!DOCTYPE html>
@@ -62,3 +63,34 @@ class TestHtmlCleaningAndExtraction(unittest.TestCase):
         self.assertIn("đăng ký thực tập tốt nghiệp", cleaned.main_content_html)
         self.assertNotIn("Sơ đồ trang", cleaned.main_content_html)
         self.assertNotIn("Copyright 2026", cleaned.main_content_html)
+
+    def test_prefers_bodytext_and_keeps_external_download_section(self):
+        html = """
+        <main>
+            <figure><img src="/uploads/banner.jpg" alt="Bìa minh họa"></figure>
+            <div class="bodytext">
+                <p>Nội dung thông báo chính thức với thông tin cần thiết cho sinh viên.</p>
+            </div>
+            <div class="news-download-file">
+                <a href="/thong-bao.html?download=1&id=0">Tập tin 1: ke-hoach.pdf</a>
+            </div>
+            <section class="news-comments">
+                <h2>Ý kiến bạn đọc</h2>
+                <p>Bình luận không thuộc nội dung thông báo.</p>
+            </section>
+            <nav class="news-next-prev">
+                <h2>Những tin mới hơn</h2>
+                <a href="/tin-khac">Bài viết liên quan</a>
+            </nav>
+            <section class="related-news">Tin mới hơn và các bài viết liên quan.</section>
+        </main>
+        """
+
+        cleaned = HtmlCleaner.clean_and_isolate_content(html, "https://huce.edu.vn/thong-bao.html")
+
+        self.assertIn("Nội dung thông báo chính thức", cleaned.main_content_html)
+        self.assertIn("ke-hoach.pdf", cleaned.main_content_html)
+        self.assertNotIn("Tin mới hơn", cleaned.main_content_html)
+        self.assertNotIn("Ý kiến bạn đọc", cleaned.main_content_html)
+        self.assertNotIn("Bài viết liên quan", cleaned.main_content_html)
+        self.assertNotIn("banner.jpg", cleaned.main_content_html)

@@ -10,13 +10,19 @@ from uuid import UUID
 
 from sqlalchemy import update
 
-from api.constants.enums import DocumentSourceType, DocumentStatus, get_content_type_for_filename
+from api.constants.enums import (
+    DocumentSourceType,
+    DocumentStatus,
+    get_content_type_for_filename,
+)
 from api.core.config import settings
 from api.core.database import uuid7
+from api.core.exceptions import BadRequestException
 from api.models.crawl_session import CrawlSessionItem
 from api.models.document import Document
 from api.repositories.category import CategoryRepository
 from api.repositories.document import DocumentRepository
+from api.schemas.document import DocumentUpdate
 from api.services.crawler.ingestion.reader import CrawlArtifactReader
 from api.services.crawler.ingestion.schemas import (
     IngestItemResult,
@@ -104,6 +110,23 @@ class CrawlIngestionAdapter:
         return len(cleaned_text) >= min_text_chars
 
     @staticmethod
+    def remove_unselected_image_links(
+        markdown_content: str,
+        all_images: list[Path],
+        selected_images: list[Path],
+    ) -> str:
+        selected_names = {image.name for image in selected_images}
+        cleaned_content = markdown_content
+        for image in all_images:
+            if image.name in selected_names:
+                continue
+            image_link = re.compile(
+                r"!\[[^\]]*\]\((?:[^)]*/)?(?:" + re.escape(image.name) + r")(?:[?#][^)]*)?\)"
+            )
+            cleaned_content = image_link.sub("", cleaned_content)
+        return re.sub(r"\n{3,}", "\n\n", cleaned_content).strip()
+
+    @staticmethod
     def is_scanned_document_image(img_path: Path) -> bool:
         """
         Detect if an image is likely a scanned document sheet (e.g. A4 notice, official decision)
@@ -151,11 +174,13 @@ class CrawlIngestionAdapter:
             return markdown_content
 
         # Filter HTML-embedded images by scanned A4 geometry; direct-crawled image files always qualify
-        candidate_scans = (
-            [img for img in image_files if self.is_scanned_document_image(img)]
-            if require_scan_geometry
-            else list(image_files)
-        )
+        if require_scan_geometry:
+            scan_flags = await asyncio.gather(
+                *(asyncio.to_thread(self.is_scanned_document_image, img) for img in image_files)
+            )
+            candidate_scans = [img for img, is_scan in zip(image_files, scan_flags) if is_scan]
+        else:
+            candidate_scans = list(image_files)
         if not candidate_scans:
             logger.info(
                 "No scanned document candidates detected among %d image attachments; skipping OCR.",
@@ -173,8 +198,6 @@ class CrawlIngestionAdapter:
                 ".webp": "image/webp",
             }
 
-            semaphore = asyncio.Semaphore(max(1, settings.OCR_MAX_CONCURRENCY))
-
             async def _ocr_single(img_path: Path) -> str | None:
                 try:
                     img_bytes = await asyncio.to_thread(img_path.read_bytes)
@@ -182,7 +205,6 @@ class CrawlIngestionAdapter:
                     extracted_text = await ocr_manager.ocr_image_bytes(
                         image_bytes=img_bytes,
                         mime_type=mime,
-                        semaphore=semaphore,
                         context_label=f"scanned document '{img_path.name}'",
                     )
                     if extracted_text and len(extracted_text.strip()) > 40:
@@ -213,18 +235,47 @@ class CrawlIngestionAdapter:
         created_by_id: UUID | None = None,
         uploader_id: UUID | None = None,
         seen_md_hashes: set[str] | None = None,
+        selected_media: set[tuple[str, str]] | None = None,
     ) -> list[IngestItemResult]:
         """Ingest a single page's Markdown and attached PDFs into the document system."""
         actual_creator_id = created_by_id or uploader_id
-        payload = CrawlArtifactReader.read_page(page_dir)
+        payload = await asyncio.to_thread(CrawlArtifactReader.read_page, page_dir)
         results: list[IngestItemResult] = []
 
+        available_media = {
+            ("document", path.name): path for path in payload.pdf_files
+        } | {("image", path.name): path for path in payload.image_files}
+        if selected_media is None:
+            selected_documents = payload.pdf_files
+            selected_images = payload.image_files
+        else:
+            unknown_media = selected_media - available_media.keys()
+            if unknown_media:
+                raise BadRequestException(
+                    message="Danh sách tệp được chọn không khớp với kết quả crawl.",
+                    details={"unknown_media": sorted(f"{kind}:{name}" for kind, name in unknown_media)},
+                )
+            selected_documents = [
+                available_media[("document", path.name)]
+                for path in payload.pdf_files
+                if ("document", path.name) in selected_media
+            ]
+            selected_images = [
+                available_media[("image", path.name)]
+                for path in payload.image_files
+                if ("image", path.name) in selected_media
+            ]
+
         # 1. Enrich Markdown with OCR from scanned images (or direct-crawled image URLs)
-        enriched_markdown = payload.markdown_content
-        if payload.image_files:
+        enriched_markdown = self.remove_unselected_image_links(
+            payload.markdown_content,
+            payload.image_files,
+            selected_images,
+        )
+        if selected_images:
             enriched_markdown = await self.enrich_markdown_with_ocr(
-                markdown_content=payload.markdown_content,
-                image_files=payload.image_files,
+                markdown_content=enriched_markdown,
+                image_files=selected_images,
                 require_scan_geometry=(payload.metadata.source.type != "file"),
             )
 
@@ -285,9 +336,9 @@ class CrawlIngestionAdapter:
         parent_doc_id = md_result.document_id if md_result and md_result.document_id else None
 
         # 3. Process Attached Documents (.pdf, .docx, .xlsx)
-        for doc_path in payload.pdf_files:
+        for doc_path in selected_documents:
             try:
-                doc_bytes = doc_path.read_bytes()
+                doc_bytes = await asyncio.to_thread(doc_path.read_bytes)
                 doc_ext = doc_path.suffix.lstrip(".").lower() or "pdf"
                 raw_doc_title = f"{payload.metadata.content.title.strip()} - Phụ lục ({doc_path.name})"
                 doc_title = (raw_doc_title[:251] + "...") if len(raw_doc_title) > 255 else raw_doc_title
@@ -320,7 +371,7 @@ class CrawlIngestionAdapter:
         # Does NOT create duplicate rows in the PostgreSQL documents table.
         uploaded_assets: list[dict[str, Any]] = []
         parent_file_path = md_result.file_path if md_result and md_result.file_path else None
-        if payload.image_files and (parent_doc_id or parent_file_path):
+        if selected_images and (parent_doc_id or parent_file_path):
             if parent_file_path:
                 parent_dir = str(Path(parent_file_path).parent).replace("\\", "/")
             else:
@@ -328,7 +379,7 @@ class CrawlIngestionAdapter:
                 parent_dir = f"documents/crawler/{now_utc.year:04d}/{now_utc.month:02d}/{parent_doc_id}"
             asset_prefix = f"{parent_dir}/assets"
 
-            for img_path in payload.image_files:
+            for img_path in selected_images:
                 try:
                     if not img_path.exists() or img_path.stat().st_size < 10 * 1024:
                         continue
@@ -340,15 +391,16 @@ class CrawlIngestionAdapter:
                     content_type = get_content_type_for_filename(clean_name, default="image/jpeg")
                     asset_key = f"{asset_prefix}/{clean_name}"
 
+                    img_bytes = await asyncio.to_thread(img_path.read_bytes)
                     saved_asset_key = await self.document_service.storage_service.upload_file(
-                        file_bytes=img_path.read_bytes(),
+                        file_bytes=img_bytes,
                         object_name=asset_key,
                         content_type=content_type,
                     )
                     uploaded_assets.append({
                         "file_name": clean_name,
                         "storage_key": saved_asset_key,
-                        "is_scan": self.is_scanned_document_image(img_path),
+                        "is_scan": await asyncio.to_thread(self.is_scanned_document_image, img_path),
                     })
                 except Exception as img_err:
                     logger.warning(
@@ -363,13 +415,25 @@ class CrawlIngestionAdapter:
         now_dt = datetime.now(timezone.utc)
         ingestion_record_path = page_dir / "ingestion.json"
         try:
-            with open(ingestion_record_path, "w", encoding="utf-8") as f:
-                json.dump({
+            ingestion_payload = json.dumps(
+                {
                     "ingested_at": now_iso,
                     "category_id": str(category_id) if category_id else None,
                     "documents": [r.model_dump(mode="json") for r in results],
+                    "selected_media": [
+                        {"kind": "document", "file_name": path.name}
+                        for path in selected_documents
+                    ]
+                    + [
+                        {"kind": "image", "file_name": path.name}
+                        for path in selected_images
+                    ],
                     "assets": uploaded_assets,
-                }, f, ensure_ascii=False, indent=2)
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            await asyncio.to_thread(ingestion_record_path.write_text, ingestion_payload, "utf-8")
         except Exception as e:
             logger.warning("Could not write ingestion record for %s: %s", page_dir.name, e)
 
@@ -402,7 +466,11 @@ class CrawlIngestionAdapter:
         uploader_id: UUID | None = None,
     ) -> IngestItemResult:
         actual_creator_id = created_by_id or uploader_id
-        file_hash = self.compute_sha256(file_bytes)
+        file_hash = (
+            self.compute_canonical_markdown_hash(file_bytes.decode("utf-8"))
+            if file_type.lower() == "md"
+            else self.compute_sha256(file_bytes)
+        )
 
         # Truncate title and file_name if exceeding database column limits (255)
         safe_title = (title or "Untitled").strip()
@@ -418,34 +486,45 @@ class CrawlIngestionAdapter:
         existing = await self.document_repo.get_by_file_hash(file_hash)
         if existing:
             logger.info("Document already exists (hash=%s, id=%s), skipping.", file_hash, existing.id)
+            raw_path = getattr(existing, "file_path", None)
+            raw_chunks = getattr(existing, "chunk_count", 0)
+            raw_version = getattr(existing, "version", 1)
             return IngestItemResult(
                 document_id=existing.id,
                 title=safe_title,
                 file_name=safe_file_name,
+                file_path=raw_path if isinstance(raw_path, str) else None,
                 file_type=file_type,
                 source_url=source_url,
                 status="skipped",
-                chunks_count=getattr(existing, "chunk_count", 0),
+                chunks_count=raw_chunks if isinstance(raw_chunks, int) else 0,
+                version=raw_version if isinstance(raw_version, int) and raw_version >= 1 else 1,
+                needs_indexing=getattr(existing, "status", None) == DocumentStatus.UPLOADED,
                 error="Already exists in system (content hash match)",
             )
 
-        # 2. Check duplicate by source URL and document identity
+        # 2. Detect updated content at the same source_url (hash changed -> create new version instead of skipping)
+        matching_predecessors: list[Document] = []
+        next_version = 1
+        parent_document_id: UUID | None = None
         if source_url:
             existing_by_url = await self.document_repo.get_by_source_url(source_url)
-            for d in existing_by_url:
-                if d.file_type == file_type and (d.file_name == safe_file_name or d.title == safe_title):
-                    logger.info("Document from source_url '%s' already exists (id=%s), skipping.", source_url, d.id)
-                    return IngestItemResult(
-                        document_id=d.id,
-                        title=safe_title,
-                        file_name=safe_file_name,
-                        file_path=d.file_path,
-                        file_type=file_type,
-                        source_url=source_url,
-                        status="skipped",
-                        chunks_count=getattr(d, "chunk_count", 0),
-                        error="Already exists in system (source URL match)",
-                    )
+            matching_predecessors = [
+                d
+                for d in existing_by_url
+                if d.file_type == file_type and (d.file_name == safe_file_name or d.title == safe_title)
+            ]
+            if matching_predecessors:
+                parent_doc = matching_predecessors[0]
+                parent_document_id = parent_doc.id
+                next_version = max((getattr(d, "version", 1) or 1) for d in matching_predecessors) + 1
+                logger.info(
+                    "Detected updated content for source_url '%s' (%s): creating v%d superseding doc id=%s.",
+                    source_url,
+                    safe_file_name,
+                    next_version,
+                    parent_document_id,
+                )
 
         # Map content types accurately
         clean_file_name = safe_file_name
@@ -467,7 +546,27 @@ class CrawlIngestionAdapter:
                 created_by_id=actual_creator_id,
                 source_url=source_url,
                 source_type="crawler",
+                version=next_version,
+                parent_document_id=parent_document_id,
+                deduplication_hash=file_hash,
             )
+            # Mark active superseded predecessors as deprecated so RAG prioritizes the new version
+            for old_doc in matching_predecessors:
+                if getattr(old_doc, "is_deprecated", False):
+                    continue
+                try:
+                    await self.document_service.update_document(
+                        old_doc.id,
+                        DocumentUpdate(is_deprecated=True),
+                    )
+                except Exception as dep_err:
+                    logger.warning(
+                        "Could not mark superseded document id=%s as deprecated after indexing v%d (%s): %s",
+                        old_doc.id,
+                        next_version,
+                        doc_resp.id,
+                        dep_err,
+                    )
             return IngestItemResult(
                 document_id=doc_resp.id,
                 title=doc_resp.title,
@@ -477,6 +576,9 @@ class CrawlIngestionAdapter:
                 source_url=source_url,
                 status="indexed",
                 chunks_count=doc_resp.chunk_count,
+                version=next_version,
+                previous_document_id=parent_document_id,
+                needs_indexing=False,
             )
         else:
             # Staging / Draft Mode with standardized hierarchical MinIO path:
@@ -505,6 +607,8 @@ class CrawlIngestionAdapter:
                 total_pages=1,
                 chunk_count=0,
                 error_message=None,
+                version=next_version,
+                parent_document_id=parent_document_id,
             )
             try:
                 created_doc = await self.document_repo.create(doc)
@@ -526,6 +630,9 @@ class CrawlIngestionAdapter:
                 source_url=source_url,
                 status="uploaded",
                 chunks_count=0,
+                version=next_version,
+                previous_document_id=parent_document_id,
+                needs_indexing=True,
             )
 
     async def ingest_session(
