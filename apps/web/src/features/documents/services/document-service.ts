@@ -1,5 +1,10 @@
 import { apiClient } from "@/lib/api-client"
-import { DocumentStatus, type DocumentMetadata, type DocumentDetail } from "../types"
+import {
+  DocumentStatus,
+  type DocumentMetadata,
+  type DocumentDetail,
+  type DocumentPreview,
+} from "../types"
 import type { PaginatedResponse, PaginationParams } from "@/types/api"
 
 export const documentService = {
@@ -12,7 +17,12 @@ export const documentService = {
       limit: pageSize,
       q: params?.search ? String(params.search) : undefined,
       category_id: params?.category_id ? String(params.category_id) : undefined,
-      status: params?.status != null && params.status !== "ALL" ? (typeof params.status === "number" ? params.status : String(params.status).toLowerCase()) : undefined,
+      status:
+        params?.status != null && params.status !== "ALL"
+          ? typeof params.status === "number"
+            ? params.status
+            : String(params.status).toLowerCase()
+          : undefined,
     }
 
     interface BackendPaginatedResponse {
@@ -23,7 +33,9 @@ export const documentService = {
       }
     }
 
-    const res = await apiClient.get<BackendPaginatedResponse>("/documents/", { params: queryParams })
+    const res = await apiClient.get<BackendPaginatedResponse>("/documents/", {
+      params: queryParams,
+    })
 
     // Normalize PaginatedData from backend
     const items: DocumentMetadata[] = (res?.items || []).map((doc) => {
@@ -38,9 +50,14 @@ export const documentService = {
         file_hash: doc.file_hash ? String(doc.file_hash) : undefined,
         chunk_count: Number(doc.chunk_count ?? 0),
         total_pages: Number(doc.total_pages ?? 0),
-        category: categoryObj?.name ? categoryObj.name : typeof doc.category === "string" ? doc.category : undefined,
+        category: categoryObj?.name
+          ? categoryObj.name
+          : typeof doc.category === "string"
+            ? doc.category
+            : undefined,
         category_id: doc.category_id ? String(doc.category_id) : undefined,
-        status: typeof doc.status === "number" ? (doc.status as DocumentStatus) : DocumentStatus.UPLOADED,
+        status:
+          typeof doc.status === "number" ? (doc.status as DocumentStatus) : DocumentStatus.UPLOADED,
         status_name: doc.status_name ? String(doc.status_name) : undefined,
         status_label: doc.status_label ? String(doc.status_label) : undefined,
         download_url: doc.download_url ? String(doc.download_url) : undefined,
@@ -81,9 +98,14 @@ export const documentService = {
       file_hash: doc.file_hash ? String(doc.file_hash) : undefined,
       chunk_count: Number(doc.chunk_count ?? 0),
       total_pages: Number(doc.total_pages ?? 0),
-      category: categoryObj?.name ? categoryObj.name : typeof doc.category === "string" ? doc.category : undefined,
+      category: categoryObj?.name
+        ? categoryObj.name
+        : typeof doc.category === "string"
+          ? doc.category
+          : undefined,
       category_id: doc.category_id ? String(doc.category_id) : undefined,
-      status: typeof doc.status === "number" ? (doc.status as DocumentStatus) : DocumentStatus.UPLOADED,
+      status:
+        typeof doc.status === "number" ? (doc.status as DocumentStatus) : DocumentStatus.UPLOADED,
       status_name: doc.status_name ? String(doc.status_name) : undefined,
       status_label: doc.status_label ? String(doc.status_label) : undefined,
       download_url: doc.download_url ? String(doc.download_url) : undefined,
@@ -102,7 +124,10 @@ export const documentService = {
         page_start: Number(c.page_start ?? c.page_number ?? 1),
         page_end: Number(c.page_end ?? c.page_start ?? c.page_number ?? 1),
         context: c.context ? String(c.context) : null,
-        metadata: (c.metadata && typeof c.metadata === "object" ? c.metadata : {}) as Record<string, unknown>,
+        metadata: (c.metadata && typeof c.metadata === "object" ? c.metadata : {}) as Record<
+          string,
+          unknown
+        >,
         content_hash: c.content_hash ? String(c.content_hash) : null,
         content: String(c.content || ""),
         created_at: c.created_at ? String(c.created_at) : undefined,
@@ -114,7 +139,10 @@ export const documentService = {
             file_name: String(rd.file_name || ""),
             file_size: Number(rd.file_size || 0),
             file_type: String(rd.file_type || ""),
-            status: typeof rd.status === "number" ? (rd.status as DocumentStatus) : DocumentStatus.UPLOADED,
+            status:
+              typeof rd.status === "number"
+                ? (rd.status as DocumentStatus)
+                : DocumentStatus.UPLOADED,
             download_url: rd.download_url ? String(rd.download_url) : undefined,
             chunk_count: Number(rd.chunk_count ?? 0),
             total_pages: Number(rd.total_pages ?? 0),
@@ -144,8 +172,20 @@ export const documentService = {
     return apiClient.post<DocumentMetadata>("/documents/upload", formData)
   },
 
+  async previewUpload(file: File): Promise<DocumentPreview> {
+    const formData = new FormData()
+    formData.append("file", file)
+    return apiClient.post<DocumentPreview>("/documents/preview-upload", formData)
+  },
+
   async deleteDocument(id: string | number): Promise<{ message: string }> {
     return apiClient.delete<{ message: string }>(`/documents/${id}`)
+  },
+
+  async deleteDocumentAsset(id: string | number, fileName: string): Promise<{ file_name: string }> {
+    return apiClient.delete<{ file_name: string }>(
+      `/documents/${id}/assets/${encodeURIComponent(fileName)}`
+    )
   },
 
   async updateDocument(

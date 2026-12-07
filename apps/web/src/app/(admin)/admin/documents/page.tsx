@@ -2,15 +2,7 @@
 
 import * as React from "react"
 import Link from "next/link"
-import {
-  Plus,
-  Search,
-  Trash2,
-  RotateCcw,
-  FolderOpen,
-  AlertCircle,
-  Pencil,
-} from "lucide-react"
+import { Plus, Search, Trash2, RotateCcw, FolderOpen, AlertCircle, Pencil } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent } from "@/components/ui/card"
@@ -68,6 +60,7 @@ export default function AdminDocumentsPage() {
   const [isUploadOpen, setIsUploadOpen] = React.useState(false)
   const [isLoading, setIsLoading] = React.useState(true)
   const [searchTerm, setSearchTerm] = React.useState("")
+  const [debouncedSearchTerm, setDebouncedSearchTerm] = React.useState("")
   const [categoryFilter, setCategoryFilter] = React.useState<string>("ALL")
   const [statusFilter, setStatusFilter] = React.useState<string>("ALL")
   const [currentPage, setCurrentPage] = React.useState(1)
@@ -76,7 +69,10 @@ export default function AdminDocumentsPage() {
   const [refreshKey, setRefreshKey] = React.useState(0)
 
   // Delete Confirmation Dialog State
-  const [deleteTarget, setDeleteTarget] = React.useState<{ id: string | number; title: string } | null>(null)
+  const [deleteTarget, setDeleteTarget] = React.useState<{
+    id: string | number
+    title: string
+  } | null>(null)
   const [isDeleting, setIsDeleting] = React.useState(false)
   const [reprocessTarget, setReprocessTarget] = React.useState<DocumentMetadata | null>(null)
 
@@ -108,6 +104,14 @@ export default function AdminDocumentsPage() {
     }
   }, [])
 
+  // Debounce search input before triggering API requests
+  React.useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearchTerm(searchTerm)
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [searchTerm])
+
   // Fetch documents from real API
   React.useEffect(() => {
     let ignore = false
@@ -115,7 +119,7 @@ export default function AdminDocumentsPage() {
       .getDocuments({
         page: currentPage,
         pageSize,
-        search: searchTerm.trim() || undefined,
+        search: debouncedSearchTerm.trim() || undefined,
         category_id: categoryFilter !== "ALL" ? categoryFilter : undefined,
         status: statusFilter !== "ALL" ? statusFilter.toLowerCase() : undefined,
       })
@@ -137,7 +141,7 @@ export default function AdminDocumentsPage() {
     return () => {
       ignore = true
     }
-  }, [currentPage, pageSize, searchTerm, categoryFilter, statusFilter, refreshKey])
+  }, [currentPage, pageSize, debouncedSearchTerm, categoryFilter, statusFilter, refreshKey])
 
   // Poll every 5s while any visible document is still processing/pending (paused when tab is hidden)
   const hasInFlightDocs = React.useMemo(
@@ -234,9 +238,9 @@ export default function AdminDocumentsPage() {
         </div>
       </div>
 
-      <Card className="rounded-2xl border border-slate-200/80 bg-surface shadow-xs py-0 gap-0 overflow-hidden">
+      <Card className="gap-0 overflow-hidden rounded-2xl border border-slate-200/80 bg-surface py-0 shadow-xs">
         {/* Filter toolbar: Perfectly compact with p-4 */}
-        <div className="p-4 border-b border-border/50">
+        <div className="border-b border-border/50 p-4">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             {/* Search Input */}
             <div className="relative w-full sm:w-80">
@@ -248,7 +252,7 @@ export default function AdminDocumentsPage() {
                   setSearchTerm(e.target.value)
                   setCurrentPage(1)
                 }}
-                className="pl-9 text-xs rounded-lg"
+                className="rounded-lg pl-9 text-xs"
               />
             </div>
 
@@ -324,37 +328,43 @@ export default function AdminDocumentsPage() {
             <Table>
               <TableHeader>
                 <TableRow className="border-b border-border/60 bg-muted/40 hover:bg-muted/40">
-                  <TableHead className="w-14 text-center text-2xs font-semibold uppercase tracking-wider text-slate-400">
+                  <TableHead className="w-14 text-center text-2xs font-semibold tracking-wider text-slate-400 uppercase">
                     STT
                   </TableHead>
-                  <TableHead className="text-2xs font-semibold uppercase tracking-wider text-slate-400">
-                    Tên tài liệu
+                  <TableHead className="text-2xs font-semibold tracking-wider text-slate-400 uppercase">
+                    Tiêu đề
                   </TableHead>
-                  <TableHead className="text-2xs font-semibold uppercase tracking-wider text-slate-400">
+                  <TableHead className="text-2xs font-semibold tracking-wider text-slate-400 uppercase">
+                    Tên tệp
+                  </TableHead>
+                  <TableHead className="text-2xs font-semibold tracking-wider text-slate-400 uppercase">
                     Danh mục
                   </TableHead>
-                  <TableHead className="text-2xs font-semibold uppercase tracking-wider text-slate-400">
+                  <TableHead className="text-2xs font-semibold tracking-wider text-slate-400 uppercase">
                     Kích thước
                   </TableHead>
-                  <TableHead className="text-2xs font-semibold uppercase tracking-wider text-slate-400">
+                  <TableHead className="text-2xs font-semibold tracking-wider text-slate-400 uppercase">
                     Số chunks
                   </TableHead>
-                  <TableHead className="text-2xs font-semibold uppercase tracking-wider text-slate-400">
+                  <TableHead className="text-2xs font-semibold tracking-wider text-slate-400 uppercase">
                     Trạng thái
                   </TableHead>
-                  <TableHead className="text-right text-2xs font-semibold uppercase tracking-wider text-slate-400 pr-5">
+                  <TableHead className="pr-5 text-right text-2xs font-semibold tracking-wider text-slate-400 uppercase">
                     Thao tác
                   </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {isLoading ? (
-                  <TableSkeleton columns={7} rows={6} />
+                  <TableSkeleton columns={8} rows={6} />
                 ) : documents.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={7} className="py-10 text-center">
+                    <TableCell colSpan={8} className="py-10 text-center">
                       <Empty className="border-0 p-0">
-                        <EmptyMedia variant="icon" className="h-10 w-10 rounded-full bg-slate-100 text-slate-400">
+                        <EmptyMedia
+                          variant="icon"
+                          className="h-10 w-10 rounded-full bg-slate-100 text-slate-400"
+                        >
                           <FolderOpen className="h-5 w-5" />
                         </EmptyMedia>
                         <EmptyHeader>
@@ -387,15 +397,25 @@ export default function AdminDocumentsPage() {
                           {stt}
                         </TableCell>
 
-                        {/* Column Tên tài liệu: Clean Text Link */}
+                        {/* Column tiêu đề */}
                         <TableCell>
                           <Link
                             href={ROUTES.ADMIN.DOCUMENT_DETAIL(String(doc.id))}
-                            className="block max-w-md truncate text-xs font-medium text-heading hover:text-brand-primary hover:underline"
+                            className="block max-w-sm truncate text-xs font-medium text-heading hover:text-brand-primary hover:underline"
                             title={doc.title}
                           >
                             {doc.title}
                           </Link>
+                        </TableCell>
+
+                        {/* Column tên tệp gốc */}
+                        <TableCell>
+                          <span
+                            className="block max-w-xs truncate text-xs text-muted"
+                            title={doc.file_name}
+                          >
+                            {doc.file_name}
+                          </span>
                         </TableCell>
 
                         {/* Column Danh mục */}
@@ -403,7 +423,7 @@ export default function AdminDocumentsPage() {
                           {categoryName ? (
                             categoryName
                           ) : (
-                            <span className="text-muted font-normal italic">Chưa phân loại</span>
+                            <span className="font-normal text-muted italic">Chưa phân loại</span>
                           )}
                         </TableCell>
 
@@ -419,7 +439,7 @@ export default function AdminDocumentsPage() {
                           (doc.chunk_count ?? 0) === 0 ? (
                             <span className="text-muted">—</span>
                           ) : (
-                            doc.chunk_count ?? 0
+                            (doc.chunk_count ?? 0)
                           )}
                         </TableCell>
 
@@ -427,14 +447,18 @@ export default function AdminDocumentsPage() {
                         <TableCell>
                           <div
                             className="inline-flex items-center gap-1.5"
-                            title={doc.status === DocumentStatus.FAILED && doc.error_message ? doc.error_message : undefined}
+                            title={
+                              doc.status === DocumentStatus.FAILED && doc.error_message
+                                ? doc.error_message
+                                : undefined
+                            }
                           >
                             <DocumentStatusBadge status={doc.status} />
                           </div>
                         </TableCell>
 
                         {/* Column Thao tác: Xử lý lại, Chỉnh sửa, Xóa */}
-                        <TableCell className="text-right pr-5">
+                        <TableCell className="pr-5 text-right">
                           <div className="flex items-center justify-end gap-1">
                             {(doc.status === DocumentStatus.FAILED ||
                               doc.status === DocumentStatus.INDEXED ||
@@ -447,12 +471,14 @@ export default function AdminDocumentsPage() {
                                 disabled={processingId === String(doc.id)}
                                 className="h-7 w-7 rounded-lg text-brand-primary hover:bg-brand-primary/10"
                                 title={
-                                  doc.status === DocumentStatus.FAILED || doc.status === DocumentStatus.INDEXED
+                                  doc.status === DocumentStatus.FAILED ||
+                                  doc.status === DocumentStatus.INDEXED
                                     ? "Xử lý lại"
                                     : "Lập chỉ mục"
                                 }
                                 aria-label={
-                                  doc.status === DocumentStatus.FAILED || doc.status === DocumentStatus.INDEXED
+                                  doc.status === DocumentStatus.FAILED ||
+                                  doc.status === DocumentStatus.INDEXED
                                     ? "Xử lý lại"
                                     : "Lập chỉ mục"
                                 }
@@ -515,7 +541,7 @@ export default function AdminDocumentsPage() {
 
       {/* Delete Confirmation Dialog */}
       <Dialog open={!!deleteTarget} onOpenChange={(open) => !open && setDeleteTarget(null)}>
-        <DialogContent className="sm:max-w-md rounded-2xl">
+        <DialogContent className="rounded-2xl sm:max-w-md">
           <DialogHeader>
             <div className="flex items-center gap-2">
               <AlertCircle className="h-5 w-5 text-rose-600" />
@@ -523,10 +549,9 @@ export default function AdminDocumentsPage() {
                 Xóa tài liệu
               </DialogTitle>
             </div>
-            <DialogDescription className="text-xs text-muted pt-1">
-              Tài liệu{" "}
-              <strong className="text-heading">&ldquo;{deleteTarget?.title}&rdquo;</strong> và toàn bộ
-              dữ liệu liên quan sẽ bị xóa vĩnh viễn.
+            <DialogDescription className="pt-1 text-xs text-muted">
+              Tài liệu <strong className="text-heading">&ldquo;{deleteTarget?.title}&rdquo;</strong>{" "}
+              và toàn bộ dữ liệu liên quan sẽ bị xóa vĩnh viễn.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2 sm:gap-2">
@@ -556,7 +581,6 @@ export default function AdminDocumentsPage() {
         open={isUploadOpen}
         onOpenChange={setIsUploadOpen}
         onSuccess={() => {
-          setIsUploadOpen(false)
           setRefreshKey((k) => k + 1)
         }}
       />

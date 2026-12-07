@@ -29,6 +29,18 @@ export interface DocumentAsset {
   download_url: string
 }
 
+export interface DocumentPreviewPage {
+  page_number: number
+  text: string
+}
+
+export interface DocumentPreview {
+  file_name: string
+  file_size: number
+  pages: DocumentPreviewPage[]
+  text: string
+}
+
 export interface DocumentMetadata {
   id: string
   title: string
