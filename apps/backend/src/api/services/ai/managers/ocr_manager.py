@@ -26,8 +26,12 @@ class VisionOCRManager:
         providers: list[BaseOCRProvider] | None = None,
         provider_order: list[str] | None = None,
         max_retries_per_provider: int | None = None,
+        max_concurrency: int | None = None,
     ):
         self.max_retries = max(1, max_retries_per_provider or settings.OCR_MAX_RETRIES)
+        self._max_concurrency = max(1, max_concurrency or settings.OCR_MAX_CONCURRENCY)
+        self._semaphore: asyncio.Semaphore | None = None
+        self._semaphore_loop: asyncio.AbstractEventLoop | None = None
         self._provider_order = provider_order or list(settings.OCR_PROVIDERS)
 
         if providers is not None:
@@ -67,6 +71,14 @@ class VisionOCRManager:
             if provider not in seq:
                 seq.append(provider)
         return seq
+
+    def get_semaphore(self) -> asyncio.Semaphore:
+        """Return the process-wide shared OCR semaphore bound to the active event loop."""
+        loop = asyncio.get_running_loop()
+        if self._semaphore is None or self._semaphore_loop is not loop:
+            self._semaphore = asyncio.Semaphore(self._max_concurrency)
+            self._semaphore_loop = loop
+        return self._semaphore
 
     def has_available_provider(self) -> bool:
         """Return True if at least one Vision OCR provider is configured."""
@@ -203,10 +215,9 @@ class VisionOCRManager:
                 raise last_exc
             return ""
 
-        if semaphore:
-            async with semaphore:
-                return await _run_ocr()
-        return await _run_ocr()
+        effective_semaphore = semaphore if semaphore is not None else self.get_semaphore()
+        async with effective_semaphore:
+            return await _run_ocr()
 
     async def ocr_images_batch(
         self,
@@ -216,9 +227,12 @@ class VisionOCRManager:
         raise_on_error: bool = True,
         allow_empty: bool = False,
     ) -> list[str | Exception]:
-        """Run OCR concurrently over labeled image bytes."""
-        concurrency = max(1, max_concurrency or settings.OCR_MAX_CONCURRENCY)
-        semaphore = asyncio.Semaphore(concurrency)
+        """Run OCR concurrently over labeled image bytes using the shared process-wide semaphore."""
+        semaphore = (
+            asyncio.Semaphore(max(1, max_concurrency))
+            if max_concurrency is not None
+            else self.get_semaphore()
+        )
         tasks = [
             self.ocr_image_bytes(
                 image_bytes=img_bytes,

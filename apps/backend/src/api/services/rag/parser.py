@@ -7,6 +7,7 @@ from typing import Any
 
 import pymupdf
 
+from api.constants.enums import get_content_type_for_filename
 from api.core.exceptions import BadRequestException
 from api.services.ai.managers.ocr_manager import ocr_manager
 from api.services.rag.ooxml import extract_docx_markdown, extract_xlsx_markdown
@@ -28,10 +29,13 @@ _ALLOWED_SHORT_TOKENS = frozenset({
     "km", "kg", "cm", "mm", "ml", "vs", "ms", "mr", "dr", "st", "tp",
     "gv", "sv", "vnd", "pdf", "url", "sql", "xml", "css", "php", "html", "http",
 })
+_IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 
 
 class DocumentParser:
-    """Extracts text content and page metadata from supported document files (.pdf, .txt, .md)."""
+    """Extracts text content and page metadata from supported documents and image files."""
+
+    IMAGE_SUFFIXES = _IMAGE_SUFFIXES
 
     @staticmethod
     def _is_blank_pixmap(pix: pymupdf.Pixmap) -> bool:
@@ -357,9 +361,12 @@ class DocumentParser:
     @staticmethod
     def _validate_suffix(file_name: str) -> str:
         suffix = Path(file_name).suffix.lower()
-        if suffix not in (".pdf", ".txt", ".md", ".docx", ".xlsx"):
+        if suffix not in {".pdf", ".txt", ".md", ".docx", ".xlsx", *_IMAGE_SUFFIXES}:
             raise BadRequestException(
-                message=f"Unsupported file format '{suffix}'. Supported formats: .pdf, .txt, .md, .docx, .xlsx."
+                message=(
+                    f"Unsupported file format '{suffix}'. Supported formats: "
+                    ".pdf, .txt, .md, .docx, .xlsx, .jpg, .jpeg, .png, .webp."
+                )
             )
         return suffix
 
@@ -382,6 +389,10 @@ class DocumentParser:
             pages = cls.extract_text_from_pdf(file_bytes)
         elif suffix in (".docx", ".xlsx"):
             pages = cls.extract_text_from_ooxml(file_bytes, suffix)
+        elif suffix in _IMAGE_SUFFIXES:
+            raise BadRequestException(
+                message="Image files require asynchronous Vision OCR processing."
+            )
         else:
             pages = cls.extract_text_from_plain_text(file_bytes)
         if not pages:
@@ -408,6 +419,48 @@ class DocumentParser:
                 storage_service=storage_service,
                 ignore_ocr_cache=ignore_ocr_cache,
             )
+        elif suffix in _IMAGE_SUFFIXES:
+            cached_pages = (
+                {}
+                if ignore_ocr_cache
+                else await cls._ocr_cache_op(storage_service, ocr_cache_key)
+            )
+            text = cached_pages.get("1", "").strip()
+            if not text:
+                if not enable_ocr:
+                    raise BadRequestException(message="OCR đang tắt; không thể trích xuất văn bản từ ảnh.")
+                if not ocr_manager.has_available_provider():
+                    raise BadRequestException(
+                        message="Chưa cấu hình nhà cung cấp OCR để xử lý ảnh tải lên."
+                    )
+                try:
+                    text = await ocr_manager.ocr_image_bytes(
+                        image_bytes=file_bytes,
+                        mime_type=get_content_type_for_filename(suffix),
+                        context_label=f"uploaded image '{Path(file_name).name}'",
+                        raise_on_error=True,
+                        allow_empty=False,
+                    )
+                except Exception as exc:
+                    logger.error(
+                        "Vision OCR failed for uploaded image '%s': %s",
+                        file_name,
+                        exc,
+                        exc_info=True,
+                    )
+                    raise BadRequestException(
+                        message=f"Không thể trích xuất văn bản từ ảnh '{Path(file_name).name}'."
+                    ) from exc
+
+                text = text.strip()
+                if not text:
+                    raise BadRequestException(
+                        message=f"Không tìm thấy văn bản có thể đọc trong ảnh '{Path(file_name).name}'."
+                    )
+                cached_pages["1"] = text
+                await cls._ocr_cache_op(storage_service, ocr_cache_key, cached_pages)
+
+            pages = [{"page_number": 1, "text": text}]
         elif suffix in (".docx", ".xlsx"):
             pages = await asyncio.to_thread(cls.extract_text_from_ooxml, file_bytes, suffix)
         else:

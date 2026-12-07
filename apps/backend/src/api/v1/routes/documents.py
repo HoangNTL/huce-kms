@@ -1,13 +1,27 @@
 from pathlib import Path as FilePath
 from typing import Annotated
 from uuid import UUID
-from fastapi import APIRouter, Depends, File, Form, Path, Query, Request, Response, UploadFile, status
+
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    Path,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 from fastapi.responses import RedirectResponse
 
 from api.constants.enums import get_content_type_for_filename
 from api.core.audit import write_audit_log
+from api.core.config import settings
 from api.core.dependencies import AdminUserDep, DatabaseDep, PaginationDep
 from api.core.exceptions import BadRequestException, EntityNotFoundException
+from api.core.providers import get_embedding_manager, get_vector_store
 from api.repositories.category import CategoryRepository
 from api.repositories.document import DocumentRepository
 from api.repositories.document_chunk import DocumentChunkRepository
@@ -15,6 +29,7 @@ from api.schemas.common import BaseResponse, PaginatedData, PaginationMeta
 from api.schemas.document import (
     DocumentDetailResponse,
     DocumentDownloadUrlResponse,
+    DocumentPreviewResponse,
     DocumentResponse,
     DocumentUpdate,
 )
@@ -23,7 +38,6 @@ from api.services.document import DocumentService
 from api.services.document_worker import schedule_document_indexing
 from api.services.rag.vector_store import QdrantVectorStore
 from api.services.storage import StorageService, get_storage_service
-from api.core.providers import get_embedding_manager, get_vector_store
 
 router = APIRouter()
 
@@ -61,12 +75,16 @@ async def upload_document(
     admin_user: AdminUserDep,
     db: DatabaseDep,
     service: DocumentServiceDep,
-    file: UploadFile = File(..., description="Document file (.pdf, .txt, .md, .docx, .xlsx)"),
+    file: UploadFile = File(
+        ...,
+        description="Document file (.pdf, .txt, .md, .docx, .xlsx, .jpg, .jpeg, .png, .webp)",
+    ),
     title: str | None = Form(None, description="Document display title (defaults to filename)"),
     category_id: UUID | None = Form(None, description="Category identifier"),
     chunk_strategy: str = Form("legal_structural", description="Chunking strategy: 'legal_structural' or 'recursive'"),
 ):
-    file_bytes = await file.read()
+    max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+    file_bytes = await file.read(max_bytes + 1)
     file_name = file.filename or "unknown_document.pdf"
     doc_title = title.strip() if title and title.strip() else FilePath(file_name).stem
 
@@ -100,6 +118,31 @@ async def upload_document(
         code="DOCUMENT_QUEUED",
         message="Document uploaded and queued for background processing.",
         data=document,
+    )
+
+
+@router.post(
+    "/preview-upload",
+    response_model=BaseResponse[DocumentPreviewResponse],
+    status_code=status.HTTP_200_OK,
+    summary="Extract upload content for review without storing or indexing",
+)
+async def preview_upload(
+    admin_user: AdminUserDep,
+    service: DocumentServiceDep,
+    file: UploadFile = File(
+        ...,
+        description="Document file (.pdf, .txt, .md, .docx, .xlsx, .jpg, .jpeg, .png, .webp)",
+    ),
+):
+    max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+    file_bytes = await file.read(max_bytes + 1)
+    file_name = file.filename or "unknown_document.pdf"
+    preview = await service.preview_upload(file_bytes=file_bytes, file_name=file_name)
+    return BaseResponse(
+        code="DOCUMENT_PREVIEWED",
+        message="Document content extracted for review; no file was stored or indexed.",
+        data=preview,
     )
 
 
@@ -185,6 +228,35 @@ async def get_document(
     return BaseResponse(
         message="Document details retrieved successfully.",
         data=document,
+    )
+
+@router.delete(
+    "/{document_id}/assets/{file_name}",
+    response_model=BaseResponse[dict[str, str]],
+    status_code=status.HTTP_200_OK,
+    summary="Delete one image asset attached to a document (Admin only)",
+)
+async def delete_document_asset(
+    request: Request,
+    document_id: Annotated[UUID, Path(description="Document unique identifier")],
+    file_name: Annotated[str, Path(min_length=1, max_length=255)],
+    admin_user: AdminUserDep,
+    db: DatabaseDep,
+    service: DocumentServiceDep,
+):
+    await service.delete_document_asset(document_id, file_name)
+    await write_audit_log(
+        db,
+        action="document.asset.delete",
+        user_id=admin_user.id,
+        target_type="document",
+        target_id=document_id,
+        extra={"file_name": file_name},
+        request=request,
+    )
+    return BaseResponse(
+        message="Đã xóa ảnh đính kèm.",
+        data={"file_name": file_name},
     )
 
 

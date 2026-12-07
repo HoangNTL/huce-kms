@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import Any
 from uuid import UUID
+
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 
 from api.constants.enums import DocumentSourceType, DocumentStatus
@@ -54,6 +55,8 @@ class DocumentResponse(DocumentBase):
     is_deprecated: bool = Field(default=False, description="Whether this document is superseded/outdated")
     doc_number: str | None = Field(default=None, description="Official document number")
     issued_date: str | None = Field(default=None, description="Issued date (DD/MM/YYYY)")
+    version: int = Field(default=1, description="Monotonic document version number")
+    parent_document_id: UUID | None = Field(default=None, description="Previous version document ID if updated")
     created_by_id: UUID | None = Field(default=None, description="User who uploaded/created document")
     total_pages: int
     chunk_count: int
@@ -146,6 +149,18 @@ class DocumentDownloadUrlResponse(BaseModel):
     file_name: str
     download_url: str
     expires_in_seconds: int = 3600
+
+
+class DocumentPreviewPage(BaseModel):
+    page_number: int
+    text: str
+
+
+class DocumentPreviewResponse(BaseModel):
+    file_name: str
+    file_size: int
+    pages: list[DocumentPreviewPage]
+    text: str
 
 
 class DocumentUploadResponse(BaseModel):

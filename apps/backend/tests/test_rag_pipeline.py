@@ -665,6 +665,86 @@ class TestDocumentParser(unittest.TestCase):
 class TestDocumentParserAsyncOCR(unittest.IsolatedAsyncioTestCase):
     """Verify scanned PDF OCR fails loudly and falls back across Vision OCR providers."""
 
+    async def test_parse_uploaded_image_with_vision_ocr(self):
+        from unittest.mock import AsyncMock, patch
+
+        with (
+            patch("api.services.rag.parser.ocr_manager.has_available_provider", return_value=True),
+            patch(
+                "api.services.rag.parser.ocr_manager.ocr_image_bytes",
+                new_callable=AsyncMock,
+                return_value="Thông báo về quyền lợi sinh viên.",
+            ) as ocr_mock,
+        ):
+            pages = await DocumentParser.parse_async(b"image-bytes", "thong-bao.jpg")
+
+        self.assertEqual(
+            pages,
+            [{"page_number": 1, "text": "Thông báo về quyền lợi sinh viên."}],
+        )
+        ocr_mock.assert_awaited_once_with(
+            image_bytes=b"image-bytes",
+            mime_type="image/jpeg",
+            context_label="uploaded image 'thong-bao.jpg'",
+            raise_on_error=True,
+            allow_empty=False,
+        )
+
+    async def test_parse_uploaded_image_rejects_empty_ocr_result(self):
+        from unittest.mock import AsyncMock, patch
+
+        with (
+            patch("api.services.rag.parser.ocr_manager.has_available_provider", return_value=True),
+            patch(
+                "api.services.rag.parser.ocr_manager.ocr_image_bytes",
+                new_callable=AsyncMock,
+                return_value=" ",
+            ),
+        ):
+            with self.assertRaises(BadRequestException) as ctx:
+                await DocumentParser.parse_async(b"image-bytes", "empty.png")
+
+        self.assertIn("Không tìm thấy văn bản", ctx.exception.message)
+
+    async def test_parse_uploaded_image_requires_ocr_provider(self):
+        from unittest.mock import AsyncMock, patch
+
+        with (
+            patch("api.services.rag.parser.ocr_manager.has_available_provider", return_value=False),
+            patch(
+                "api.services.rag.parser.ocr_manager.ocr_image_bytes",
+                new_callable=AsyncMock,
+            ) as ocr_mock,
+        ):
+            with self.assertRaises(BadRequestException) as ctx:
+                await DocumentParser.parse_async(b"image-bytes", "notice.webp")
+
+        self.assertIn("Chưa cấu hình", ctx.exception.message)
+        ocr_mock.assert_not_awaited()
+
+    async def test_parse_uploaded_image_reuses_cached_ocr_text(self):
+        import json
+        from unittest.mock import AsyncMock, patch
+
+        storage_service = AsyncMock()
+        storage_service.get_file.return_value = json.dumps(
+            {"1": "Văn bản OCR đã lưu trong bộ nhớ đệm."}
+        ).encode()
+
+        with patch(
+            "api.services.rag.parser.ocr_manager.ocr_image_bytes",
+            new_callable=AsyncMock,
+        ) as ocr_mock:
+            pages = await DocumentParser.parse_async(
+                b"image-bytes",
+                "notice.png",
+                ocr_cache_key="image-hash",
+                storage_service=storage_service,
+            )
+
+        self.assertEqual(pages, [{"page_number": 1, "text": "Văn bản OCR đã lưu trong bộ nhớ đệm."}])
+        ocr_mock.assert_not_awaited()
+
     async def test_extract_pdf_async_raises_when_ocr_fails_on_a_page(self):
         from unittest.mock import AsyncMock, patch
         import pymupdf

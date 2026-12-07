@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING
 from uuid import UUID
-from sqlalchemy import BigInteger, Boolean, ForeignKey, Integer, SmallInteger, String, Text, Uuid, text
+from sqlalchemy import BigInteger, Boolean, ForeignKey, Index, Integer, SmallInteger, String, Text, Uuid, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from api.constants.enums import DocumentSourceType, DocumentStatus
@@ -29,7 +29,7 @@ class Document(Base, TimestampMixin, SoftDeleteMixin):
     file_path: Mapped[str] = mapped_column(String(500), nullable=False)
     file_size: Mapped[int] = mapped_column(BigInteger, nullable=False)
     file_type: Mapped[str] = mapped_column(String(50), nullable=False)
-    file_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    file_hash: Mapped[str] = mapped_column(String(64), nullable=False)
 
     # Source tracking: URL (if crawled) and source type (1 = upload, 2 = crawler)
     source_url: Mapped[str | None] = mapped_column(String(1000), nullable=True, index=True)
@@ -63,6 +63,28 @@ class Document(Base, TimestampMixin, SoftDeleteMixin):
     )
     doc_number: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
     issued_date: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+    # Minimal versioning metadata for updated crawled/uploaded documents
+    version: Mapped[int] = mapped_column(
+        Integer,
+        default=1,
+        server_default=text("1"),
+        nullable=False,
+    )
+    parent_document_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("documents.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+
+    __table_args__ = (
+        Index(
+            "ix_documents_file_hash",
+            "file_hash",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+    )
 
     # Relationships
     category: Mapped["Category | None"] = relationship(back_populates="documents")

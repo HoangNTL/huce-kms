@@ -1,4 +1,5 @@
 import hashlib
+import inspect
 import logging
 import re
 from collections.abc import Sequence
@@ -7,7 +8,11 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from api.constants.enums import DocumentSourceType, DocumentStatus, get_content_type_for_filename
+from api.constants.enums import (
+    DocumentSourceType,
+    DocumentStatus,
+    get_content_type_for_filename,
+)
 from api.core.config import settings
 from api.core.database import uuid7
 from api.core.exceptions import (
@@ -22,6 +27,8 @@ from api.repositories.document_chunk import DocumentChunkRepository
 from api.schemas.document import (
     DocumentDetailResponse,
     DocumentDownloadUrlResponse,
+    DocumentPreviewPage,
+    DocumentPreviewResponse,
     DocumentResponse,
     DocumentUpdate,
 )
@@ -75,6 +82,49 @@ class DocumentService:
         hasher.update(data)
         return hasher.hexdigest()
 
+    async def preview_upload(self, file_bytes: bytes, file_name: str) -> DocumentPreviewResponse:
+        """Extract text for review without storing or indexing the uploaded file."""
+        if not file_bytes:
+            raise BadRequestException(message="Tệp tải lên đang trống.")
+
+        max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+        if len(file_bytes) > max_bytes:
+            raise BadRequestException(
+                message=f"File size exceeds maximum allowed limit ({settings.MAX_UPLOAD_SIZE_MB}MB)."
+            )
+
+        clean_file_name = Path(file_name).name or "uploaded_file"
+        suffix = Path(clean_file_name).suffix.lower()
+        if suffix not in settings.ALLOWED_DOCUMENT_EXTENSIONS:
+            allowed = ", ".join(settings.ALLOWED_DOCUMENT_EXTENSIONS)
+            raise BadRequestException(
+                message=f"Unsupported file format '{suffix}'. Allowed formats: {allowed}."
+            )
+
+        pages = await self.parser.parse_async(
+            file_bytes=file_bytes,
+            file_name=clean_file_name,
+            enable_ocr=True,
+            ocr_cache_key=self.compute_sha256(file_bytes),
+            storage_service=self.storage_service,
+        )
+        preview_pages = [
+            DocumentPreviewPage(
+                page_number=int(page["page_number"]),
+                text=str(page["text"]),
+            )
+            for page in pages
+        ]
+        preview_text = "\n\n".join(
+            f"--- Trang {page.page_number} ---\n{page.text}" for page in preview_pages
+        )
+        return DocumentPreviewResponse(
+            file_name=clean_file_name,
+            file_size=len(file_bytes),
+            pages=preview_pages,
+            text=preview_text,
+        )
+
     async def upload_and_process_document(
         self,
         file_bytes: bytes,
@@ -87,6 +137,9 @@ class DocumentService:
         source_url: str | None = None,
         source_type: DocumentSourceType | str = DocumentSourceType.UPLOAD,
         run_in_background: bool = False,
+        version: int = 1,
+        parent_document_id: UUID | None = None,
+        deduplication_hash: str | None = None,
     ) -> DocumentResponse:
         """Validate, store, and optionally index an uploaded document into PostgreSQL and Qdrant."""
         actual_creator_id = created_by_id or uploader_id
@@ -105,14 +158,29 @@ class DocumentService:
                 message=f"File size exceeds maximum allowed limit ({settings.MAX_UPLOAD_SIZE_MB}MB)."
             )
 
-        # 3. Validate category existence if provided
+        file_hash = (
+            deduplication_hash
+            if deduplication_hash is not None
+            else self.compute_sha256(file_bytes)
+        )
+
+        # 3. Validate image OCR before opening a DB transaction
+        if suffix in DocumentParser.IMAGE_SUFFIXES:
+            await self.parser.parse_async(
+                file_bytes=file_bytes,
+                file_name=file_name,
+                enable_ocr=True,
+                ocr_cache_key=file_hash,
+                storage_service=self.storage_service,
+            )
+
+        # 4. Validate category existence if provided
         if category_id is not None:
             category = await self.category_repo.get_by_id(category_id)
             if not category:
                 raise EntityNotFoundException(entity_name="Category", entity_id=category_id)
 
-        # 4. Check for duplicate document content via SHA-256
-        file_hash = self.compute_sha256(file_bytes)
+        # 5. Check for duplicate document content via SHA-256
         existing = await self.document_repo.get_by_file_hash(file_hash)
         if existing:
             raise ConflictException(
@@ -166,6 +234,8 @@ class DocumentService:
             chunk_count=0,
             error_message=None,
             is_deprecated=False,
+            version=max(1, version),
+            parent_document_id=parent_document_id,
         )
         document = await self.document_repo.create(document)
 
@@ -234,6 +304,40 @@ class DocumentService:
             run_in_background=run_in_background,
             force_ocr=force_ocr,
         )
+        if (
+            not run_in_background
+            and document.status == DocumentStatus.INDEXED
+            and getattr(document, "parent_document_id", None) is not None
+        ):
+            async def _deprecate_parent() -> None:
+                parent_doc = await self.document_repo.get_by_id(document.parent_document_id)
+                if parent_doc and not parent_doc.is_deprecated:
+                    await self.update_document(
+                        parent_doc.id,
+                        DocumentUpdate(is_deprecated=True),
+                    )
+                    logger.info(
+                        "Deprecated superseded parent document id=%s after indexing new version id=%s (v%d).",
+                        parent_doc.id,
+                        document.id,
+                        getattr(document, "version", 1),
+                    )
+
+            try:
+                session = getattr(self.document_repo, "session", None)
+                begin_nested = getattr(session, "begin_nested", None)
+                if callable(begin_nested) and not inspect.iscoroutinefunction(begin_nested):
+                    async with begin_nested():
+                        await _deprecate_parent()
+                else:
+                    await _deprecate_parent()
+            except Exception as dep_err:
+                logger.warning(
+                    "Could not auto-deprecate parent document id=%s after indexing id=%s: %s",
+                    document.parent_document_id,
+                    document.id,
+                    dep_err,
+                )
         return await self._build_document_response(document)
 
     async def get_document_by_id(self, document_id: UUID) -> DocumentResponse:
@@ -242,6 +346,19 @@ class DocumentService:
         if not doc:
             raise EntityNotFoundException(entity_name="Document", entity_id=document_id)
         return await self._build_document_response(doc)
+
+    @staticmethod
+    def _resolve_asset_prefix(file_path: str) -> str:
+        """Validate a document storage key and return its normalized assets/ prefix."""
+        normalized_file_key = file_path.replace("\\", "/").lstrip("/")
+        if (
+            not normalized_file_key.startswith("documents/")
+            or ".." in normalized_file_key.split("/")
+        ):
+            raise BadRequestException(message="Document storage path is invalid.")
+
+        parent_dir = str(Path(normalized_file_key).parent).replace("\\", "/")
+        return f"{parent_dir}/assets/"
 
     async def get_document_detail(self, document_id: UUID) -> DocumentDetailResponse:
         """Retrieve document metadata and all associated text chunks with download URL, related docs, and assets."""
@@ -270,8 +387,7 @@ class DocumentService:
         try:
             from api.schemas.document import DocumentAssetResponse
 
-            parent_dir = str(Path(doc.file_path).parent).replace("\\", "/")
-            asset_prefix = f"{parent_dir}/assets/"
+            asset_prefix = self._resolve_asset_prefix(doc.file_path)
             asset_keys = await self.storage_service.list_files_with_prefix(asset_prefix)
             asset_items: list[DocumentAssetResponse] = []
             for k in asset_keys:
@@ -290,6 +406,35 @@ class DocumentService:
             logger.warning("Could not attach assets for doc detail id=%s: %s", document_id, e)
 
         return resp
+
+    async def delete_document_asset(self, document_id: UUID, file_name: str) -> None:
+        """Delete one attached image from the document's own asset directory."""
+        doc = await self.document_repo.get_by_id(document_id)
+        if not doc:
+            raise EntityNotFoundException(entity_name="Document", entity_id=document_id)
+
+        if (
+            not file_name
+            or file_name in {".", ".."}
+            or Path(file_name).name != file_name
+            or "/" in file_name
+            or "\\" in file_name
+        ):
+            raise BadRequestException(message="Invalid document asset filename.")
+
+        asset_prefix = self._resolve_asset_prefix(doc.file_path)
+        asset_key = f"{asset_prefix}{file_name}"
+        try:
+            await self.storage_service.delete_file_strict(asset_key)
+        except FileNotFoundError as exc:
+            raise EntityNotFoundException(
+                entity_name="Document asset",
+                message=f"Image asset '{file_name}' was not found for this document.",
+            ) from exc
+        except ValueError as exc:
+            raise BadRequestException(message="Invalid document asset path.") from exc
+
+        logger.info("Deleted asset '%s' from document id=%s", file_name, document_id)
 
     async def get_document_download_url(
         self, document_id: UUID, expiry_seconds: int = 3600
@@ -372,6 +517,11 @@ class DocumentService:
         doc = await self.document_repo.get_by_id(document_id, include_deleted=True)
         if not doc or doc.deleted_at is None:
             raise EntityNotFoundException(entity_name="Document", entity_id=document_id)
+
+        if doc.file_hash and await self.document_repo.get_by_file_hash(doc.file_hash):
+            raise ConflictException(
+                message="An active document with the same content already exists."
+            )
 
         # 1. Restore record in PostgreSQL
         await self.document_repo.restore(doc)

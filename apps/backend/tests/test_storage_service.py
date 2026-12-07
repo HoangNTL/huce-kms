@@ -96,6 +96,23 @@ class TestStorageService(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(FileNotFoundError):
             await service.get_file("non_existent_path_xyz.pdf")
 
+    async def test_strict_delete_removes_existing_local_object(self):
+        service = StorageService(backend="local")
+        service.local_upload_dir = self.test_dir
+        object_key = "documents/crawler/article/assets/diagram.jpg"
+        await service.upload_file(b"image-data", object_key, "image/jpeg")
+
+        await service.delete_file_strict(object_key)
+
+        self.assertFalse(await service.file_exists(object_key))
+
+    async def test_strict_delete_rejects_paths_outside_storage_root(self):
+        service = StorageService(backend="local")
+        service.local_upload_dir = self.test_dir
+
+        with self.assertRaises(ValueError):
+            await service.delete_file_strict("documents/../outside.jpg")
+
 
 if __name__ == "__main__":
     unittest.main()

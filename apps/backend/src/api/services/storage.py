@@ -256,6 +256,38 @@ class StorageService:
             except Exception as e:
                 logger.warning("Could not unlink legacy file '%s': %s", raw_path, e)
 
+    async def delete_file_strict(self, object_name: str) -> None:
+        """Delete a known object and raise when storage cannot confirm its removal."""
+        clean_object_name = self._clean_key(object_name)
+        if not clean_object_name or ".." in clean_object_name.split("/"):
+            raise ValueError("Invalid storage object key.")
+
+        remote_exists = False
+        if self.backend == "minio" and self._minio_client:
+            def _stat_remote() -> bool:
+                try:
+                    self.client.stat_object(self.bucket_name, clean_object_name)
+                    return True
+                except S3Error as exc:
+                    if exc.code in ("NoSuchKey", "NotFound"):
+                        return False
+                    raise
+
+            remote_exists = await asyncio.to_thread(_stat_remote)
+
+        upload_root = self.local_upload_dir.resolve()
+        local_target = (upload_root / clean_object_name).resolve()
+        if not local_target.is_relative_to(upload_root):
+            raise ValueError("Storage object key escapes the configured upload directory.")
+        local_exists = local_target.is_file()
+        if not remote_exists and not local_exists:
+            raise FileNotFoundError(f"Storage object '{clean_object_name}' was not found.")
+
+        if remote_exists:
+            await asyncio.to_thread(self.client.remove_object, self.bucket_name, clean_object_name)
+        if local_exists:
+            await asyncio.to_thread(local_target.unlink)
+
     async def file_exists(self, object_name: str) -> bool:
         """Check if an object or file exists."""
         clean_object_name = self._clean_key(object_name)
