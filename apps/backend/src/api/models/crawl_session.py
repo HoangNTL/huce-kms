@@ -1,14 +1,15 @@
 from datetime import datetime
 from typing import Any
 from uuid import UUID
+
 from sqlalchemy import (
+    JSON,
     Boolean,
     DateTime,
     Float,
     ForeignKey,
     Index,
     Integer,
-    JSON,
     SmallInteger,
     String,
     Text,
@@ -39,6 +40,17 @@ class CrawlSession(Base, TimestampMixin):
     # 0=PENDING, 1=IN_PROGRESS, 2=COMPLETED, 3=FAILED, 4=CANCELLED, 5=INTERRUPTED
     status: Mapped[int] = mapped_column(SmallInteger, default=CrawlSessionStatus.PENDING, nullable=False, index=True)
     source_domain: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    crawl_source_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("crawl_sources.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    crawl_options: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    resumed_from_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("crawl_sessions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
 
     total_urls: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     completed_urls: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -49,6 +61,10 @@ class CrawlSession(Base, TimestampMixin):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     duration_seconds: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ingestion_status: Mapped[str] = mapped_column(String(20), default="not_requested", nullable=False, index=True)
+    ingestion_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ingestion_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ingestion_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # 1-to-many relationship with session items
     items: Mapped[list["CrawlSessionItem"]] = relationship(
@@ -60,6 +76,12 @@ class CrawlSession(Base, TimestampMixin):
 
     __table_args__ = (
         Index("ix_crawl_sessions_status_started_at", "status", "started_at"),
+        Index(
+            "uq_crawl_sessions_single_active",
+            text("(1)"),
+            unique=True,
+            postgresql_where=text("status IN (0, 1)"),
+        ),
     )
 
     def __repr__(self) -> str:

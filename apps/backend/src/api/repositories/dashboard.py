@@ -4,9 +4,10 @@ from datetime import date, datetime
 from sqlalchemy import case, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.constants.enums import CrawlSessionStatus, DocumentStatus
+from api.constants.enums import CrawlSessionStatus, DocumentStatus, ReviewQueueStatus
 from api.models.category import Category
 from api.models.chat import ChatConversation, ChatMessage
+from api.models.crawl_queue_item import CrawlQueueItem
 from api.models.crawl_session import CrawlSession
 from api.models.document import Document
 from api.models.document_chunk import DocumentChunk
@@ -234,3 +235,11 @@ class DashboardRepository:
             failed_sessions=int(row.failed_sessions or 0),
             interrupted_sessions=int(row.interrupted_sessions or 0),
         )
+
+    async def get_review_queue_pending_count(self) -> int:
+        """Count discovered crawl URLs waiting for admin review."""
+        stmt = select(func.count(CrawlQueueItem.id)).where(
+            CrawlQueueItem.status == ReviewQueueStatus.PENDING
+        )
+        result = await self.session.execute(stmt)
+        return int(result.scalar_one() or 0)

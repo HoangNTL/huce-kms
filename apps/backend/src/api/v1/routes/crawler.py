@@ -1,16 +1,31 @@
 from typing import Annotated, Any
-from fastapi import APIRouter, Depends, Request, status
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.responses import FileResponse
 
 from api.core.audit import write_audit_log
-from api.core.dependencies import AdminUserDep, DatabaseDep
+from api.core.dependencies import AdminUserDep, DatabaseDep, OptionalCurrentUserDep
+from api.core.exceptions import ForbiddenException, UnauthorizedException
+from api.core.providers import get_embedding_manager, get_vector_store
 from api.repositories.category import CategoryRepository
+from api.repositories.crawl_queue_item import CrawlQueueItemRepository
 from api.repositories.crawl_session import CrawlSessionRepository
+from api.repositories.crawl_source import CrawlSourceRepository
+from api.repositories.crawled_url import CrawledUrlRepository
+from api.repositories.crawler_metrics import CrawlerMetricsRepository
 from api.repositories.document import DocumentRepository
 from api.repositories.document_chunk import DocumentChunkRepository
 from api.schemas.common import BaseResponse
+from api.schemas.crawl_source import (
+    CrawlerMetricsResponse,
+    CrawlSourceCreate,
+    CrawlSourceResponse,
+    CrawlSourceUpdate,
+)
 from api.schemas.crawler import (
     ApproveQueueRequest,
+    BackgroundIngestRequest,
     CrawlDirectRequest,
     DiscoverRequest,
     IngestSessionRequest,
@@ -18,10 +33,11 @@ from api.schemas.crawler import (
 )
 from api.services.ai.managers.embedding_manager import EmbeddingManager
 from api.services.crawler.ingestion.adapter import CrawlIngestionAdapter
+from api.services.crawler.metrics import CrawlerMetricsService
 from api.services.crawler.service import CrawlerService
+from api.services.crawler.source_service import CrawlSourceService
 from api.services.document import DocumentService
 from api.services.rag.vector_store import QdrantVectorStore
-from api.core.providers import get_embedding_manager, get_vector_store
 
 router = APIRouter()
 
@@ -48,11 +64,157 @@ def get_crawler_service(
     )
     return CrawlerService(
         session_repo=CrawlSessionRepository(db),
+        queue_repo=CrawlQueueItemRepository(db),
+        crawled_url_repo=CrawledUrlRepository(db),
         adapter=adapter,
     )
 
 
 CrawlerServiceDep = Annotated[CrawlerService, Depends(get_crawler_service)]
+
+
+def get_crawl_source_service(db: DatabaseDep) -> CrawlSourceService:
+    return CrawlSourceService(CrawlSourceRepository(db))
+
+
+CrawlSourceServiceDep = Annotated[CrawlSourceService, Depends(get_crawl_source_service)]
+
+
+def get_crawler_metrics_service(db: DatabaseDep) -> CrawlerMetricsService:
+    return CrawlerMetricsService(CrawlerMetricsRepository(db))
+
+
+CrawlerMetricsServiceDep = Annotated[
+    CrawlerMetricsService,
+    Depends(get_crawler_metrics_service),
+]
+
+
+@router.get(
+    "/sources",
+    response_model=BaseResponse[list[CrawlSourceResponse]],
+    summary="List managed crawl sources (Admin only)",
+)
+async def list_crawl_sources(
+    admin: AdminUserDep,
+    service: CrawlSourceServiceDep,
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=200),
+) -> BaseResponse[list[CrawlSourceResponse]]:
+    sources = await service.list_sources(skip=skip, limit=limit)
+    return BaseResponse(
+        code="CRAWL_SOURCES_LISTED",
+        message=f"Retrieved {len(sources)} managed crawl sources.",
+        data=[CrawlSourceResponse.model_validate(source) for source in sources],
+    )
+
+
+@router.post(
+    "/sources",
+    response_model=BaseResponse[CrawlSourceResponse],
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a managed crawl source (Admin only)",
+)
+async def create_crawl_source(
+    request: Request,
+    payload: CrawlSourceCreate,
+    admin: AdminUserDep,
+    db: DatabaseDep,
+    service: CrawlSourceServiceDep,
+) -> BaseResponse[CrawlSourceResponse]:
+    source = await service.create_source(payload)
+    await write_audit_log(
+        db,
+        action="crawler.source.create",
+        user_id=admin.id,
+        target_type="crawl_source",
+        target_id=str(source.id),
+        extra={
+            "url": source.url,
+            "crawl_depth": source.crawl_depth,
+            "schedule_cron": source.schedule_cron,
+        },
+        request=request,
+    )
+    return BaseResponse(
+        code="CRAWL_SOURCE_CREATED",
+        message="Managed crawl source created.",
+        data=CrawlSourceResponse.model_validate(source),
+    )
+
+
+@router.patch(
+    "/sources/{source_id}",
+    response_model=BaseResponse[CrawlSourceResponse],
+    summary="Update a managed crawl source (Admin only)",
+)
+async def update_crawl_source(
+    request: Request,
+    source_id: UUID,
+    payload: CrawlSourceUpdate,
+    admin: AdminUserDep,
+    db: DatabaseDep,
+    service: CrawlSourceServiceDep,
+) -> BaseResponse[CrawlSourceResponse]:
+    source = await service.update_source(source_id, payload)
+    await write_audit_log(
+        db,
+        action="crawler.source.update",
+        user_id=admin.id,
+        target_type="crawl_source",
+        target_id=str(source.id),
+        extra={"fields": sorted(payload.model_dump(exclude_unset=True).keys())},
+        request=request,
+    )
+    return BaseResponse(
+        code="CRAWL_SOURCE_UPDATED",
+        message="Managed crawl source updated.",
+        data=CrawlSourceResponse.model_validate(source),
+    )
+
+
+@router.delete(
+    "/sources/{source_id}",
+    response_model=BaseResponse[dict[str, str]],
+    summary="Delete a managed crawl source (Admin only)",
+)
+async def delete_crawl_source(
+    request: Request,
+    source_id: UUID,
+    admin: AdminUserDep,
+    db: DatabaseDep,
+    service: CrawlSourceServiceDep,
+) -> BaseResponse[dict[str, str]]:
+    await service.delete_source(source_id)
+    await write_audit_log(
+        db,
+        action="crawler.source.delete",
+        user_id=admin.id,
+        target_type="crawl_source",
+        target_id=str(source_id),
+        request=request,
+    )
+    return BaseResponse(
+        code="CRAWL_SOURCE_DELETED",
+        message="Managed crawl source deleted.",
+        data={"id": str(source_id)},
+    )
+
+
+@router.get(
+    "/metrics",
+    response_model=BaseResponse[CrawlerMetricsResponse],
+    summary="Get aggregate crawler metrics (Admin only)",
+)
+async def get_crawler_metrics(
+    admin: AdminUserDep,
+    service: CrawlerMetricsServiceDep,
+) -> BaseResponse[CrawlerMetricsResponse]:
+    return BaseResponse(
+        code="CRAWLER_METRICS_FETCHED",
+        message="Crawler metrics fetched successfully.",
+        data=await service.get_metrics(),
+    )
 
 
 @router.post(
@@ -106,7 +268,7 @@ async def get_crawl_queue(
     return BaseResponse(
         code="QUEUE_FETCHED",
         message="Review queue fetched successfully.",
-        data=service.get_queue(),
+        data=await service.get_queue(),
     )
 
 
@@ -123,7 +285,7 @@ async def approve_queue_urls(
     db: DatabaseDep,
     service: CrawlerServiceDep,
 ) -> BaseResponse[dict[str, Any]]:
-    data = service.approve_queue_urls(payload=payload)
+    data = await service.approve_queue_urls(payload=payload)
     await write_audit_log(
         db,
         action="crawler.approve",
@@ -182,7 +344,7 @@ async def clear_crawl_queue(
     return BaseResponse(
         code="QUEUE_CLEARED",
         message="Đã xóa toàn bộ liên kết trong hàng đợi duyệt.",
-        data=service.clear_queue(),
+        data=await service.clear_queue(),
     )
 
 
@@ -200,7 +362,7 @@ async def remove_queue_item(
     return BaseResponse(
         code="QUEUE_ITEM_REMOVED",
         message="Đã xóa liên kết khỏi hàng đợi duyệt.",
-        data=service.remove_queue_item(url),
+        data=await service.remove_queue_item(url),
     )
 
 
@@ -249,6 +411,75 @@ async def cancel_crawl_session(
     return BaseResponse(code=code, message=message, data=data)
 
 
+@router.post(
+    "/sessions/{session_id}/resume",
+    response_model=BaseResponse[dict[str, Any]],
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Resume unfinished URLs from a terminal crawl session (Admin only)",
+)
+async def resume_crawl_session(
+    request: Request,
+    session_id: str,
+    admin: AdminUserDep,
+    db: DatabaseDep,
+    service: CrawlerServiceDep,
+) -> BaseResponse[dict[str, Any]]:
+    response_dto = await service.resume_crawling_session(
+        session_id=session_id,
+        created_by_id=admin.id,
+    )
+    await write_audit_log(
+        db,
+        action="crawler.resume",
+        user_id=admin.id,
+        target_type="crawl_session",
+        target_id=response_dto.session_id,
+        extra={"resumed_from": session_id, "total_urls": response_dto.total_urls},
+        request=request,
+    )
+    return BaseResponse(
+        code="QUEUE_CRAWL_RESUMED",
+        message=response_dto.message,
+        data=response_dto.model_dump(),
+    )
+
+
+@router.post(
+    "/sessions/{session_id}/ingest",
+    response_model=BaseResponse[dict[str, Any]],
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Start background ingestion of a completed crawl session (Admin only)",
+)
+async def ingest_crawl_session_background(
+    request: Request,
+    session_id: str,
+    payload: BackgroundIngestRequest,
+    admin: AdminUserDep,
+    db: DatabaseDep,
+    service: CrawlerServiceDep,
+) -> BaseResponse[dict[str, Any]]:
+    data = await service.start_background_session_ingestion(
+        session_id=session_id,
+        category_id=payload.category_id,
+        auto_publish=payload.auto_publish,
+        created_by_id=admin.id,
+    )
+    await write_audit_log(
+        db,
+        action="crawler.ingest.start",
+        user_id=admin.id,
+        target_type="crawl_session",
+        target_id=session_id,
+        extra={"auto_publish": payload.auto_publish},
+        request=request,
+    )
+    return BaseResponse(
+        code="INGEST_STARTED",
+        message="Đã đưa tác vụ lưu kho vào hàng đợi nền.",
+        data=data,
+    )
+
+
 @router.get(
     "/sessions",
     response_model=BaseResponse[list[dict[str, Any]]],
@@ -288,13 +519,31 @@ async def get_crawl_session_details(
 
 @router.get(
     "/media/{page_hash}/{media_type}/{filename}",
-    summary="Download or preview an artifact file (PDF, image) from a crawled page",
+    summary="Download or preview an artifact file (PDF, image) from a crawled page (Admin or valid signed URL)",
 )
 async def get_crawl_media_file(
     page_hash: str,
     media_type: str,
     filename: str,
+    current_user: OptionalCurrentUserDep,
+    exp: int | None = Query(default=None, description="Unix expiry timestamp for signed media URL"),
+    sig: str | None = Query(default=None, description="HMAC-SHA256 signature for signed media URL"),
 ):
+    is_admin = current_user is not None and current_user.is_admin
+    has_valid_sig = CrawlerService.verify_media_signature(
+        page_hash=page_hash,
+        media_type=media_type,
+        filename=filename,
+        exp=exp,
+        sig=sig,
+    )
+    if not is_admin and not has_valid_sig:
+        if current_user is not None:
+            raise ForbiddenException(message="Admin access required to view crawled media.")
+        if exp is not None or sig is not None:
+            raise ForbiddenException(message="Invalid or expired media signature.")
+        raise UnauthorizedException(message="Authentication required to view crawled media.")
+
     file_path, mime_type, safe_name = CrawlerService().resolve_media_file(
         page_hash=page_hash,
         media_type=media_type,

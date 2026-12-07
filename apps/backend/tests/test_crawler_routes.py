@@ -1,8 +1,17 @@
+import tempfile
 import unittest
-from unittest.mock import MagicMock
-from api.schemas.crawler import StartQueueRequest, StartQueueResponse
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
+
+from api.constants.enums import UserRole
+from api.core.dependencies import CurrentUser
+from api.core.exceptions import ForbiddenException, UnauthorizedException
+from api.schemas.crawler import StartQueueResponse
+from api.services.crawler.service import CrawlerService
 from api.services.crawler.task_manager import CrawlTaskManager
-from api.v1.routes.crawler import router
+from api.v1.routes.crawler import get_crawl_media_file, router
 
 
 class TestCrawlerRoutes(unittest.TestCase):
@@ -29,6 +38,18 @@ class TestCrawlerRoutes(unittest.TestCase):
         self.assertIn(("GET", "/sessions/{session_id}"), registered_routes)
         self.assertEqual(registered_routes[("GET", "/sessions/{session_id}")], 200)
 
+        self.assertIn(("POST", "/sessions/{session_id}/resume"), registered_routes)
+        self.assertEqual(registered_routes[("POST", "/sessions/{session_id}/resume")], 202)
+
+        self.assertIn(("POST", "/sessions/{session_id}/ingest"), registered_routes)
+        self.assertEqual(registered_routes[("POST", "/sessions/{session_id}/ingest")], 202)
+        self.assertIn(("GET", "/sources"), registered_routes)
+        self.assertIn(("POST", "/sources"), registered_routes)
+        self.assertEqual(registered_routes[("POST", "/sources")], 201)
+        self.assertIn(("PATCH", "/sources/{source_id}"), registered_routes)
+        self.assertIn(("DELETE", "/sources/{source_id}"), registered_routes)
+        self.assertIn(("GET", "/metrics"), registered_routes)
+
     def test_start_queue_response_schema(self):
         dto = StartQueueResponse(
             session_id="batch_20261123_120000",
@@ -53,6 +74,68 @@ class TestCrawlerRoutes(unittest.TestCase):
         # Cancellation
         self.assertTrue(manager.cancel("sess_active"))
         mock_task.cancel.assert_called_once()
+
+
+class TestCrawlerMediaRouteAuth(unittest.IsolatedAsyncioTestCase):
+    async def test_media_route_requires_admin_or_valid_signature(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pdf_dir = root / "pages" / "hash123" / "pdfs"
+            pdf_dir.mkdir(parents=True)
+            pdf_file = pdf_dir / "doc.pdf"
+            pdf_file.write_bytes(b"%PDF-1.4 sample")
+
+            admin_user = CurrentUser(
+                id=uuid4(),
+                username="admin",
+                email="admin@huce.edu.vn",
+                role=UserRole.ADMIN,
+            )
+            normal_user = CurrentUser(
+                id=uuid4(),
+                username="student",
+                email="student@huce.edu.vn",
+                role=UserRole.USER,
+            )
+
+            with patch("api.v1.routes.crawler.CrawlerService", return_value=CrawlerService(base_data_dir=root)) as mock_cls:
+                mock_cls.verify_media_signature = CrawlerService.verify_media_signature
+
+                # 1. Anonymous without signature -> 401 Unauthorized
+                with self.assertRaises(UnauthorizedException):
+                    await get_crawl_media_file("hash123", "pdfs", "doc.pdf", current_user=None, exp=None, sig=None)
+
+                # 2. Non-admin user without signature -> 403 Forbidden
+                with self.assertRaises(ForbiddenException):
+                    await get_crawl_media_file("hash123", "pdfs", "doc.pdf", current_user=normal_user, exp=None, sig=None)
+
+                # 3. Invalid/expired signature -> 403 Forbidden
+                with self.assertRaises(ForbiddenException):
+                    await get_crawl_media_file("hash123", "pdfs", "doc.pdf", current_user=None, exp=1, sig="bad")
+
+                # 4. Valid signed URL without Bearer token -> 200 FileResponse
+                signed_url = CrawlerService.sign_media_url("hash123", "pdfs", "doc.pdf")
+                qs = parse_qs(urlsplit(signed_url).query)
+                resp_signed = await get_crawl_media_file(
+                    "hash123",
+                    "pdfs",
+                    "doc.pdf",
+                    current_user=None,
+                    exp=int(qs["exp"][0]),
+                    sig=qs["sig"][0],
+                )
+                self.assertEqual(Path(resp_signed.path).resolve(), pdf_file.resolve())
+
+                # 5. Admin user without signature -> 200 FileResponse
+                resp_admin = await get_crawl_media_file(
+                    "hash123",
+                    "pdfs",
+                    "doc.pdf",
+                    current_user=admin_user,
+                    exp=None,
+                    sig=None,
+                )
+                self.assertEqual(Path(resp_admin.path).resolve(), pdf_file.resolve())
 
 
 if __name__ == "__main__":

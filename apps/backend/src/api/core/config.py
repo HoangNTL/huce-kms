@@ -1,5 +1,6 @@
 from pathlib import Path
 from typing import Any
+
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -81,7 +82,17 @@ class Settings(BaseSettings):
     # Document Upload & Ingestion Configuration
     UPLOAD_DIR: Path = BACKEND_DIR / "uploads"
     MAX_UPLOAD_SIZE_MB: int = 50
-    ALLOWED_DOCUMENT_EXTENSIONS: list[str] = [".pdf", ".txt", ".md", ".docx", ".xlsx"]
+    ALLOWED_DOCUMENT_EXTENSIONS: list[str] = [
+        ".pdf",
+        ".txt",
+        ".md",
+        ".docx",
+        ".xlsx",
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".webp",
+    ]
     CHUNK_SIZE: int = 1600
     CHUNK_OVERLAP: int = 200
 
@@ -132,6 +143,13 @@ class Settings(BaseSettings):
     CRAWLER_MAX_RETRIES: int = 2
     CRAWLER_MAX_FILE_SIZE_MB: int = 20
     CRAWLER_USER_AGENT: str = "HUCE-KMS-Crawler/1.0 (+https://huce.edu.vn)"
+    CRAWLER_DOMAIN_DELAY_SECONDS: float = 1.0
+    CRAWLER_RETRY_BASE_DELAY_SECONDS: float = 0.5
+    CRAWLER_RETRY_MAX_DELAY_SECONDS: float = 30.0
+    CRAWLER_MAX_URLS_PER_SESSION: int = 500
+    CRAWLER_SCHEDULER_ENABLED: bool = True
+    CRAWLER_SCHEDULER_POLL_SECONDS: float = 15.0
+    CRAWLER_SCHEDULER_LEASE_SECONDS: int = 600
 
     # Background Task Recovery
     STUCK_MINUTES: int = 30
@@ -198,8 +216,8 @@ class Settings(BaseSettings):
                     parsed = json.loads(val)
                     if isinstance(parsed, list):
                         return [str(p).strip().lower() for p in parsed if str(p).strip()]
-                except Exception:
-                    pass
+                except json.JSONDecodeError:
+                    return [p.strip().lower() for p in val.split(",") if p.strip()]
             return [p.strip().lower() for p in val.split(",") if p.strip()]
         if isinstance(value, (list, tuple)):
             return [str(p).strip().lower() for p in value if str(p).strip()]

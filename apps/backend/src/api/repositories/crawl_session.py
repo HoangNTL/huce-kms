@@ -1,11 +1,12 @@
 from datetime import datetime, timezone
 import logging
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy import desc, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, noload, selectinload
 
 from api.constants.enums import CrawlItemStatus, CrawlSessionStatus
 from api.core.database import async_session_factory
@@ -27,6 +28,9 @@ class CrawlSessionRepository(BaseRepository[CrawlSession]):
         total_urls: int,
         source_domain: str | None = None,
         started_at: datetime | None = None,
+        crawl_options: dict[str, Any] | None = None,
+        resumed_from_id: UUID | None = None,
+        crawl_source_id: UUID | None = None,
     ) -> CrawlSession:
         """Create and persist a new crawl session in PENDING or IN_PROGRESS state."""
         start_ts = started_at or datetime.now(timezone.utc)
@@ -34,6 +38,9 @@ class CrawlSessionRepository(BaseRepository[CrawlSession]):
             session_id_str=session_id_str,
             status=CrawlSessionStatus.IN_PROGRESS,
             source_domain=source_domain,
+            crawl_source_id=crawl_source_id,
+            crawl_options=crawl_options or {},
+            resumed_from_id=resumed_from_id,
             total_urls=total_urls,
             completed_urls=0,
             successful=0,
@@ -45,6 +52,79 @@ class CrawlSessionRepository(BaseRepository[CrawlSession]):
         await self.session.commit()
         await self.session.refresh(record)
         return record
+
+    async def start_ingestion(self, session_id_str: str) -> bool:
+        """Atomically claim a session for background ingestion."""
+        now = datetime.now(timezone.utc)
+        stmt = (
+            update(CrawlSession)
+            .where(
+                CrawlSession.session_id_str == session_id_str,
+                CrawlSession.ingestion_status != "in_progress",
+                CrawlSession.status.not_in(
+                    [CrawlSessionStatus.PENDING, CrawlSessionStatus.IN_PROGRESS]
+                ),
+            )
+            .values(
+                ingestion_status="in_progress",
+                ingestion_started_at=now,
+                ingestion_completed_at=None,
+                ingestion_error=None,
+            )
+        )
+        result = await self.session.execute(stmt)
+        await self.session.commit()
+        return bool(getattr(result, "rowcount", 0))
+
+    async def complete_ingestion(
+        self,
+        session_id_str: str,
+        status: str,
+        error_message: str | None = None,
+    ) -> None:
+        """Persist the terminal state of a session's ingestion task."""
+        stmt = (
+            update(CrawlSession)
+            .where(CrawlSession.session_id_str == session_id_str)
+            .values(
+                ingestion_status=status,
+                ingestion_completed_at=datetime.now(timezone.utc),
+                ingestion_error=error_message,
+            )
+        )
+        await self.session.execute(stmt)
+        await self.session.commit()
+
+    @classmethod
+    async def recover_interrupted_ingestions(
+        cls,
+        *,
+        session: AsyncSession | None = None,
+        now: datetime | None = None,
+    ) -> int:
+        """Mark background ingestion tasks left active by a process restart."""
+        current_time = now or datetime.now(timezone.utc)
+
+        async def _execute(db: AsyncSession) -> int:
+            stmt = (
+                update(CrawlSession)
+                .where(CrawlSession.ingestion_status == "in_progress")
+                .values(
+                    ingestion_status="interrupted",
+                    ingestion_completed_at=current_time,
+                    ingestion_error="Interrupted: tiến trình ingestion không còn chạy.",
+                )
+            )
+            result = await db.execute(stmt)
+            return int(getattr(result, "rowcount", 0) or 0)
+
+        if session is not None:
+            return await _execute(session)
+
+        async with async_session_factory() as db_session:
+            recovered = await _execute(db_session)
+            await db_session.commit()
+            return recovered
 
     async def increment_progress(
         self,
@@ -139,6 +219,7 @@ class CrawlSessionRepository(BaseRepository[CrawlSession]):
         """Find any currently running or pending crawl session."""
         stmt = (
             select(CrawlSession)
+            .options(noload(CrawlSession.items))
             .where(CrawlSession.status.in_([CrawlSessionStatus.PENDING, CrawlSessionStatus.IN_PROGRESS]))
             .order_by(desc(CrawlSession.started_at))
             .limit(1)
@@ -155,6 +236,8 @@ class CrawlSessionRepository(BaseRepository[CrawlSession]):
         stmt = select(CrawlSession).where(CrawlSession.session_id_str == session_id_str)
         if load_items:
             stmt = stmt.options(selectinload(CrawlSession.items))
+        else:
+            stmt = stmt.options(noload(CrawlSession.items))
         res = await self.session.execute(stmt)
         return res.scalar_one_or_none()
 
@@ -162,7 +245,14 @@ class CrawlSessionRepository(BaseRepository[CrawlSession]):
         """List past crawl sessions sorted by start time."""
         stmt = (
             select(CrawlSession)
-            .options(selectinload(CrawlSession.items))
+            .options(
+                selectinload(CrawlSession.items).load_only(
+                    CrawlSessionItem.id,
+                    CrawlSessionItem.session_id,
+                    CrawlSessionItem.url,
+                    CrawlSessionItem.status,
+                )
+            )
             .order_by(desc(CrawlSession.started_at))
             .limit(limit)
         )

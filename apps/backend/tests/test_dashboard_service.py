@@ -20,7 +20,6 @@ from api.repositories.dashboard import (
 )
 from api.schemas.dashboard import ServiceHealthStatus
 from api.services.ai.fallback.cooldown_tracker import CooldownTracker
-from api.services.crawler.registry.review_queue import ReviewQueueManager
 from api.services.dashboard import (
     DashboardHealthCache,
     DashboardService,
@@ -83,6 +82,7 @@ def _make_mock_repo(
         failed_sessions=1,
         interrupted_sessions=0,
     )
+    repo.get_review_queue_pending_count.return_value = 0
     return repo
 
 
@@ -147,7 +147,6 @@ async def test_dashboard_zero_fill_7d_series_and_vn_timezone_boundaries(tmp_path
         repo=repo,
         vector_store=_make_mock_vector_store(),
         storage_service=_make_mock_storage(),
-        review_queue_manager=ReviewQueueManager(queue_dir=tmp_path),
         stats_cache=DashboardStatsCache(),
         now_provider=lambda: fixed_utc,
     )
@@ -172,7 +171,6 @@ async def test_dashboard_satisfaction_rate_null_when_no_feedback_and_computed_wi
         repo=_make_mock_repo(likes=0, dislikes=0),
         vector_store=_make_mock_vector_store(),
         storage_service=_make_mock_storage(),
-        review_queue_manager=ReviewQueueManager(queue_dir=tmp_path),
         stats_cache=DashboardStatsCache(),
     )
     res_empty = await svc_empty.get_dashboard_stats()
@@ -183,7 +181,6 @@ async def test_dashboard_satisfaction_rate_null_when_no_feedback_and_computed_wi
         repo=_make_mock_repo(likes=3, dislikes=1),
         vector_store=_make_mock_vector_store(),
         storage_service=_make_mock_storage(),
-        review_queue_manager=ReviewQueueManager(queue_dir=tmp_path),
         stats_cache=DashboardStatsCache(),
     )
     res_rated = await svc_rated.get_dashboard_stats()
@@ -199,7 +196,6 @@ async def test_dashboard_health_timeout_and_no_exception_leak(tmp_path: Path):
         repo=repo,
         vector_store=_make_mock_vector_store(delay=0.5),
         storage_service=_make_mock_storage(bucket_exists=True),
-        review_queue_manager=ReviewQueueManager(queue_dir=tmp_path),
         stats_cache=DashboardStatsCache(),
         health_timeout_seconds=0.05,
     )
@@ -233,7 +229,6 @@ async def test_dashboard_ai_providers_read_only_without_mutating_tracker(
         repo=_make_mock_repo(),
         vector_store=_make_mock_vector_store(),
         storage_service=_make_mock_storage(),
-        review_queue_manager=ReviewQueueManager(queue_dir=tmp_path),
         tracker=tracker,
         stats_cache=DashboardStatsCache(),
     )
@@ -254,25 +249,18 @@ async def test_dashboard_ai_providers_read_only_without_mutating_tracker(
     assert "groq" in tracker._cooldowns
 
 
-async def test_dashboard_review_queue_corrupt_json_returns_none(tmp_path: Path):
-    approved_path = tmp_path / "approved.json"
-    approved_path.write_text("{truncated json", encoding="utf-8")
-
+async def test_dashboard_review_queue_count_comes_from_database():
+    repo = _make_mock_repo()
+    repo.get_review_queue_pending_count.return_value = 2
     svc = DashboardService(
-        repo=_make_mock_repo(),
+        repo=repo,
         vector_store=_make_mock_vector_store(),
         storage_service=_make_mock_storage(),
-        review_queue_manager=ReviewQueueManager(queue_dir=tmp_path),
         stats_cache=DashboardStatsCache(),
     )
     stats = await svc.get_dashboard_stats()
-    assert stats.crawler.review_queue_pending is None
-
-    # Valid approved.json returns exact count
-    approved_path.write_text('{"total_urls": 2, "urls": ["https://huce.edu.vn/a", "https://huce.edu.vn/b"]}', encoding="utf-8")
-    svc.stats_cache.clear()
-    stats_ok = await svc.get_dashboard_stats()
-    assert stats_ok.crawler.review_queue_pending == 2
+    assert stats.crawler.review_queue_pending == 2
+    repo.get_review_queue_pending_count.assert_awaited_once()
 
 
 async def test_dashboard_single_flight_ttl_cache_prevents_stampede(tmp_path: Path):
@@ -292,7 +280,6 @@ async def test_dashboard_single_flight_ttl_cache_prevents_stampede(tmp_path: Pat
         repo=repo,
         vector_store=_make_mock_vector_store(),
         storage_service=_make_mock_storage(),
-        review_queue_manager=ReviewQueueManager(queue_dir=tmp_path),
         stats_cache=cache,
         stats_cache_ttl_seconds=15.0,
     )
@@ -317,7 +304,6 @@ async def test_dashboard_route_requires_admin(tmp_path: Path):
         repo=_make_mock_repo(),
         vector_store=_make_mock_vector_store(),
         storage_service=_make_mock_storage(),
-        review_queue_manager=ReviewQueueManager(queue_dir=tmp_path),
         stats_cache=DashboardStatsCache(),
     )
     app.dependency_overrides[get_dashboard_service] = lambda: svc
@@ -379,7 +365,6 @@ async def test_dashboard_health_single_flight_and_separate_ttl_from_stats(tmp_pa
         repo=repo,
         vector_store=_make_mock_vector_store(),
         storage_service=storage,
-        review_queue_manager=ReviewQueueManager(queue_dir=tmp_path),
         stats_cache=stats_cache,
         health_cache=health_cache,
         stats_cache_ttl_seconds=15.0,
@@ -408,7 +393,6 @@ async def test_dashboard_partial_failure_returns_other_groups_and_skips_cache(tm
         repo=repo,
         vector_store=_make_mock_vector_store(),
         storage_service=_make_mock_storage(),
-        review_queue_manager=ReviewQueueManager(queue_dir=tmp_path),
         stats_cache=stats_cache,
         health_cache=DashboardHealthCache(clock=clock),
         stats_cache_ttl_seconds=15.0,

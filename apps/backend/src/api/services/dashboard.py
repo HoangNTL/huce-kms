@@ -28,7 +28,6 @@ from api.schemas.dashboard import (
     ServiceStatus,
 )
 from api.services.ai.fallback.cooldown_tracker import CooldownTracker, cooldown_tracker
-from api.services.crawler.registry.review_queue import ReviewQueueManager
 from api.services.rag.vector_store import QdrantVectorStore
 from api.services.storage import StorageService
 
@@ -165,19 +164,6 @@ def compute_vn_date_windows(now_utc: datetime | None = None) -> tuple[date, date
     )
 
 
-def _read_review_queue_pending_sync(manager: ReviewQueueManager) -> int | None:
-    """Read pending review queue count off the event loop; return None on corrupt/unreadable JSON."""
-    try:
-        approved_file = manager.queue_dir / "approved.json"
-        if not approved_file.exists():
-            return 0
-        urls = manager.load_approved_urls(approved_file)
-        return len(urls)
-    except Exception:
-        logger.warning("Failed to read crawler review queue from %s", manager.queue_dir, exc_info=True)
-        return None
-
-
 def _zero_fill_daily_series(
     raw_rows: list[tuple[date, int]],
     start_date_local: date,
@@ -206,7 +192,6 @@ class DashboardService:
         repo: DashboardRepository,
         vector_store: QdrantVectorStore,
         storage_service: StorageService,
-        review_queue_manager: ReviewQueueManager | None = None,
         tracker: CooldownTracker = cooldown_tracker,
         stats_cache: DashboardStatsCache | None = None,
         health_cache: DashboardHealthCache | None = None,
@@ -219,7 +204,6 @@ class DashboardService:
         self.repo = repo
         self.vector_store = vector_store
         self.storage_service = storage_service
-        self.review_queue_manager = review_queue_manager or ReviewQueueManager()
         self.tracker = tracker
         self.stats_cache = stats_cache if stats_cache is not None else _global_stats_cache
         self.health_cache = health_cache if health_cache is not None else _global_health_cache
@@ -346,18 +330,11 @@ class DashboardService:
             await self._safe_rollback()
             errors.append("chat")
 
-        # 4. Crawler sessions & file-based review queue
+        # 4. Crawler sessions & database-backed review queue
         crawler_stats: CrawlerStats | None = None
         try:
             crawler_agg = await self.repo.get_crawler_session_aggregates(week_start_utc=week_start_utc)
-            try:
-                review_queue_pending = await asyncio.wait_for(
-                    asyncio.to_thread(_read_review_queue_pending_sync, self.review_queue_manager),
-                    timeout=self.health_timeout,
-                )
-            except Exception:
-                logger.warning("Timed out or failed reading crawler review queue", exc_info=True)
-                review_queue_pending = None
+            review_queue_pending = await self.repo.get_review_queue_pending_count()
 
             crawler_stats = CrawlerStats(
                 recent_sessions_7d=crawler_agg.recent_sessions_7d,

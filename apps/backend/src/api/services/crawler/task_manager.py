@@ -1,25 +1,27 @@
 import asyncio
-from collections.abc import Awaitable, Callable
-from datetime import datetime, timezone
 import logging
-from pathlib import Path
 import time
-from typing import Any
+from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from api.constants.enums import CrawlSessionStatus
 from api.core.config import settings
 from api.core.database import async_session_factory
+from api.repositories.crawl_queue_item import CrawlQueueItemRepository
 from api.repositories.crawl_session import CrawlSessionRepository
-from api.services.crawler.registry.review_queue import ReviewQueueManager
+from api.repositories.crawl_source import CrawlSourceRepository
+from api.repositories.crawled_url import CrawledUrlRepository
 from api.services.crawler.schemas import CrawlResult
 
 logger = logging.getLogger("huce_kms.crawler.task_manager")
 
 
 class CrawlTaskManager:
-    """In-memory thread-safe registry for managing active crawl background tasks."""
+    """In-memory registry for managing background tasks."""
 
     def __init__(self) -> None:
         self._tasks: dict[str, asyncio.Task] = {}
@@ -29,7 +31,8 @@ class CrawlTaskManager:
         self._tasks[session_id] = task
 
         def _cleanup(fut: asyncio.Future) -> None:
-            self._tasks.pop(session_id, None)
+            if self._tasks.get(session_id) is fut:
+                self._tasks.pop(session_id, None)
 
         task.add_done_callback(_cleanup)
 
@@ -62,12 +65,123 @@ class CrawlTaskManager:
             if task is not None and not task.done()
         }
 
-    def clear(self, session_id: str) -> None:
+    def clear(self, session_id: str, task: asyncio.Task | None = None) -> None:
         """Manually clear a finished task."""
+        if task is not None and self._tasks.get(session_id) is not task:
+            return
         self._tasks.pop(session_id, None)
 
 
 crawl_task_manager = CrawlTaskManager()
+ingestion_task_manager = CrawlTaskManager()
+
+
+async def start_background_ingestion(
+    session_id: str,
+    category_id: UUID | None = None,
+    auto_publish: bool = False,
+    created_by_id: UUID | None = None,
+) -> bool:
+    """Claim a session and schedule its ingestion outside the request lifecycle."""
+    async with async_session_factory() as db:
+        claimed = await CrawlSessionRepository(db).start_ingestion(session_id)
+    if not claimed:
+        return False
+
+    task = asyncio.create_task(
+        run_background_ingestion(
+            session_id=session_id,
+            category_id=category_id,
+            auto_publish=auto_publish,
+            created_by_id=created_by_id,
+        )
+    )
+    ingestion_task_manager.register(session_id, task)
+    return True
+
+
+async def run_background_ingestion(
+    session_id: str,
+    category_id: UUID | None = None,
+    auto_publish: bool = False,
+    created_by_id: UUID | None = None,
+) -> None:
+    """Ingest a session's crawl artifacts and persist task completion."""
+    session_dir = Path(settings.CRAWLER_DATA_DIR) / "sessions" / session_id
+    try:
+        if not session_dir.is_dir():
+            raise FileNotFoundError(f"Crawl artifacts for session '{session_id}' were not found.")
+
+        from api.core.providers import get_embedding_manager, get_vector_store
+        from api.repositories.category import CategoryRepository
+        from api.repositories.document import DocumentRepository
+        from api.repositories.document_chunk import DocumentChunkRepository
+        from api.services.crawler.ingestion.adapter import CrawlIngestionAdapter
+        from api.services.document import DocumentService
+
+        async with async_session_factory() as ingest_db:
+            doc_repo = DocumentRepository(ingest_db)
+            chunk_repo = DocumentChunkRepository(ingest_db)
+            cat_repo = CategoryRepository(ingest_db)
+            doc_service = DocumentService(
+                document_repo=doc_repo,
+                chunk_repo=chunk_repo,
+                category_repo=cat_repo,
+                embedder=get_embedding_manager(),
+                vector_store=get_vector_store(),
+            )
+            adapter = CrawlIngestionAdapter(
+                document_service=doc_service,
+                document_repo=doc_repo,
+                category_repo=cat_repo,
+            )
+            summary = await adapter.ingest_session(
+                session_dir=session_dir,
+                category_id=category_id,
+                auto_publish=auto_publish,
+                created_by_id=created_by_id,
+            )
+
+        ingestion_status = "failed" if summary.failed else "completed"
+        error_message = (
+            f"{summary.failed} of {summary.total_documents} documents failed."
+            if summary.failed
+            else None
+        )
+        async with async_session_factory() as result_db:
+            await CrawlSessionRepository(result_db).complete_ingestion(
+                session_id,
+                status=ingestion_status,
+                error_message=error_message,
+            )
+        logger.info(
+            "Background ingestion for session '%s' finished: %d succeeded, %d skipped, %d failed",
+            session_id,
+            summary.successful,
+            summary.skipped,
+            summary.failed,
+        )
+    except asyncio.CancelledError:
+        async with async_session_factory() as result_db:
+            await CrawlSessionRepository(result_db).complete_ingestion(
+                session_id,
+                status="interrupted",
+                error_message="Background ingestion was cancelled.",
+            )
+        raise
+    except Exception as exc:
+        logger.exception("Background ingestion failed for session '%s'", session_id)
+        try:
+            async with async_session_factory() as result_db:
+                await CrawlSessionRepository(result_db).complete_ingestion(
+                    session_id,
+                    status="failed",
+                    error_message=str(exc),
+                )
+        except SQLAlchemyError:
+            logger.exception("Could not persist ingestion failure for session '%s'", session_id)
+    finally:
+        ingestion_task_manager.clear(session_id, task=asyncio.current_task())
 
 
 async def run_background_crawl_session(
@@ -81,6 +195,7 @@ async def run_background_crawl_session(
     created_by_id: UUID | None = None,
     source_domain: str | None = None,
     session_uuid: UUID | None = None,
+    crawl_source_id: UUID | None = None,
 ) -> None:
     """
     Background worker function that runs independent of any HTTP request lifecycle.
@@ -94,7 +209,7 @@ async def run_background_crawl_session(
     if not source_domain and urls:
         try:
             source_domain = urlsplit(urls[0]).netloc.lower()
-        except Exception:
+        except ValueError:
             source_domain = None
 
     # 1. Ensure persistent session in DB exists
@@ -108,12 +223,13 @@ async def run_background_crawl_session(
                         session_id_str=session_id,
                         total_urls=len(urls),
                         source_domain=source_domain,
+                        crawl_source_id=crawl_source_id,
                     )
                     target_uuid = new_sess.id
                 else:
                     target_uuid = existing.id
-        except Exception as e:
-            logger.error("Failed to ensure session '%s' in DB: %s", session_id, e, exc_info=True)
+        except SQLAlchemyError:
+            logger.exception("Failed to ensure session '%s' in DB", session_id)
 
     # 2. Callback for real-time atomic progress update per finished URL
     async def _on_item_completed(item_res: CrawlResult, completed_count: int, total_count: int) -> None:
@@ -124,6 +240,33 @@ async def run_background_crawl_session(
             item_dict["page_hash"] = Path(str(item_res.artifact_dir)).name
         try:
             async with async_session_factory() as progress_session:
+                if crawl_source_id is None:
+                    await CrawlQueueItemRepository(progress_session).mark_crawled(item_res.url)
+                crawled_url_repo = CrawledUrlRepository(progress_session)
+                if item_res.not_modified:
+                    await crawled_url_repo.record_not_modified(
+                        url=item_res.url,
+                        final_url=item_res.final_url or item_res.url,
+                        etag=item_res.etag,
+                        last_modified=item_res.last_modified,
+                        status_code=item_res.http_status or 304,
+                    )
+                elif item_res.status in ("success", "partial"):
+                    if item_res.content_hash and item_res.page_hash and item_res.final_url:
+                        await crawled_url_repo.record_success(
+                            url=item_res.url,
+                            final_url=item_res.final_url,
+                            etag=item_res.etag,
+                            last_modified=item_res.last_modified,
+                            content_hash=item_res.content_hash,
+                            page_hash=item_res.page_hash,
+                            status_code=item_res.http_status or 200,
+                        )
+                    else:
+                        logger.warning(
+                            "Skipping crawl validator update for '%s': successful result is missing crawl metadata",
+                            item_res.url,
+                        )
                 p_repo = CrawlSessionRepository(progress_session)
                 await p_repo.increment_progress(
                     session_id_str=session_id,
@@ -135,19 +278,30 @@ async def run_background_crawl_session(
                     item_dict=item_dict,
                     session_id_uuid=target_uuid,
                 )
-        except Exception as e:
-            logger.warning("Could not persist progress for item '%s' in session '%s': %s", item_res.url, session_id, e)
+        except SQLAlchemyError:
+            logger.exception(
+                "Could not persist progress for item '%s' in session '%s'",
+                item_res.url,
+                session_id,
+            )
 
     from api.services.crawler.core.engine import CrawlerCoreEngine
     engine = CrawlerCoreEngine(base_data_dir=Path(settings.CRAWLER_DATA_DIR))
+    source_error: str | None = None
 
     try:
         # 3. Execute batch crawl with bounded concurrency and progress callback
+        async with async_session_factory() as validator_session:
+            conditional_headers_by_url = await CrawledUrlRepository(
+                validator_session
+            ).get_conditional_headers_for_urls(urls)
+
         batch_result = await engine.crawl_batch(
             urls=urls,
             max_concurrency=max_concurrency,
             session_id=session_id,
             on_item_completed=_on_item_completed,
+            conditional_headers_by_url=conditional_headers_by_url,
         )
 
         duration = round(time.perf_counter() - start_time, 2)
@@ -171,51 +325,29 @@ async def run_background_crawl_session(
 
         # 5. Optional auto-ingestion into Knowledge Base (PostgreSQL / Qdrant)
         if auto_ingest:
-            session_dir = Path(settings.CRAWLER_DATA_DIR) / "sessions" / session_id
-            if session_dir.exists():
-                try:
-                    from api.core.providers import get_embedding_manager, get_vector_store
-                    from api.repositories.category import CategoryRepository
-                    from api.repositories.document import DocumentRepository
-                    from api.repositories.document_chunk import DocumentChunkRepository
-                    from api.services.crawler.ingestion.adapter import CrawlIngestionAdapter
-                    from api.services.document import DocumentService
-
-                    async with async_session_factory() as ingest_db:
-                        doc_repo = DocumentRepository(ingest_db)
-                        chunk_repo = DocumentChunkRepository(ingest_db)
-                        cat_repo = CategoryRepository(ingest_db)
-                        doc_service = DocumentService(
-                            document_repo=doc_repo,
-                            chunk_repo=chunk_repo,
-                            category_repo=cat_repo,
-                            embedder=get_embedding_manager(),
-                            vector_store=get_vector_store(),
-                        )
-                        adapter = CrawlIngestionAdapter(
-                            document_service=doc_service,
-                            document_repo=doc_repo,
-                            category_repo=cat_repo,
-                        )
-                        await adapter.ingest_session(
-                            session_dir=session_dir,
-                            category_id=category_id,
-                            auto_publish=auto_publish,
-                            created_by_id=created_by_id,
-                        )
-                        logger.info("Auto-ingestion completed for session '%s'", session_id)
-                except Exception as ingest_err:
-                    logger.error("Auto-ingest error for session '%s': %s", session_id, ingest_err, exc_info=True)
+            try:
+                started = await start_background_ingestion(
+                    session_id=session_id,
+                    category_id=category_id,
+                    auto_publish=auto_publish,
+                    created_by_id=created_by_id,
+                )
+                if not started:
+                    logger.warning("Could not schedule auto-ingestion for session '%s'", session_id)
+            except Exception:
+                logger.exception("Could not schedule auto-ingestion for session '%s'", session_id)
 
         # 6. Clear approved queue if requested
         if clear_queue:
             try:
-                q_manager = ReviewQueueManager()
-                q_manager.clear_approved_queue()
-            except Exception as q_err:
-                logger.warning("Could not clear approved queue after session '%s': %s", session_id, q_err)
+                async with async_session_factory() as queue_session:
+                    await CrawlQueueItemRepository(queue_session).clear_approved_items()
+                    await queue_session.commit()
+            except SQLAlchemyError:
+                logger.exception("Could not clear approved queue after session '%s'", session_id)
 
     except asyncio.CancelledError:
+        source_error = "Scheduled crawl was cancelled."
         duration = round(time.perf_counter() - start_time, 2)
         logger.warning("Crawl session '%s' was cancelled after %.2fs", session_id, duration)
         try:
@@ -227,13 +359,14 @@ async def run_background_crawl_session(
                     duration_seconds=duration,
                     error_message="Phiên thu thập bị hủy bởi người dùng.",
                 )
-        except Exception as e:
-            logger.error("Could not write CANCELLED status for session '%s': %s", session_id, e)
+        except SQLAlchemyError:
+            logger.exception("Could not write CANCELLED status for session '%s'", session_id)
         raise
 
     except Exception as exc:
+        source_error = str(exc)
         duration = round(time.perf_counter() - start_time, 2)
-        logger.error("Crawl session '%s' failed unexpectedly: %s", session_id, exc, exc_info=True)
+        logger.exception("Crawl session '%s' failed unexpectedly", session_id)
         try:
             async with async_session_factory() as err_session:
                 err_repo = CrawlSessionRepository(err_session)
@@ -243,8 +376,22 @@ async def run_background_crawl_session(
                     duration_seconds=duration,
                     error_message=str(exc),
                 )
-        except Exception as e:
-            logger.error("Could not write FAILED status for session '%s': %s", session_id, e)
+        except SQLAlchemyError:
+            logger.exception("Could not write FAILED status for session '%s'", session_id)
 
     finally:
-        crawl_task_manager.clear(session_id)
+        crawl_task_manager.clear(session_id, task=asyncio.current_task())
+        if crawl_source_id is not None:
+            try:
+                async with async_session_factory() as source_session:
+                    await CrawlSourceRepository(source_session).record_crawl_result(
+                        crawl_source_id,
+                        completed_at=datetime.now(UTC),
+                        error_message=source_error,
+                    )
+                    await source_session.commit()
+            except SQLAlchemyError:
+                logger.exception(
+                    "Could not persist scheduled source result for session '%s'",
+                    session_id,
+                )

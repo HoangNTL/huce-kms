@@ -71,7 +71,7 @@ class FeedbackStats(BaseModel):
 
 
 class CrawlerStats(BaseModel):
-    """Summary of batch crawl sessions and file-based review queue."""
+    """Summary of batch crawl sessions and database-backed review queue."""
 
     recent_sessions_7d: int = Field(
         default=0,
@@ -82,7 +82,7 @@ class CrawlerStats(BaseModel):
     interrupted_sessions: int = Field(default=0, description="Sessions with status INTERRUPTED (5)")
     review_queue_pending: int | None = Field(
         default=None,
-        description="Count of URLs waiting in the file-based review queue; null if unavailable or unreadable",
+        description="Count of discovered URLs awaiting admin review in PostgreSQL; null if unavailable",
     )
 
 
@@ -125,7 +125,7 @@ class DashboardStatsResponse(BaseModel):
     )
     crawler: CrawlerStats | None = Field(
         default=None,
-        description="Crawl session counts and file-based review queue pending count (null if crawler query failed)",
+        description="Crawl session counts and database-backed review queue pending count (null if crawler query failed)",
     )
     questions_per_day_7d: list[DailyQuestionCount] | None = Field(
         default=None,

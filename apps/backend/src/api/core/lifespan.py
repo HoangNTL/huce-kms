@@ -1,14 +1,15 @@
+import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from api.core.config import settings
-from api.core.database import Base, engine
+from api.core.database import engine
 from api.core.seeder import seed_initial_data
-import api.models
 
 logger = logging.getLogger("huce_kms.lifespan")
 
@@ -19,7 +20,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # 1. Startup phase
     try:
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+            await conn.execute(text("SELECT 1"))
             try:
                 await conn.execute(
                     text(
@@ -30,9 +31,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 )
             except Exception as idx_err:
                 logger.warning("[STARTUP] Could not ensure PostgreSQL FTS GIN index: %s", idx_err)
-        logger.info("[STARTUP] Database schema verified.")
+        logger.info("[STARTUP] Database connection verified.")
     except Exception as e:
-        logger.error("[STARTUP] Database schema initialization failed: %s", e)
+        logger.error("[STARTUP] Database connection check failed: %s", e)
         raise
 
     if settings.AUTO_SEED:
@@ -58,6 +59,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.warning("[STARTUP] Interrupted crawl sessions recovery: %s", e)
 
+    try:
+        from api.repositories.crawl_session import CrawlSessionRepository
+        recovered_ingestions = await CrawlSessionRepository.recover_interrupted_ingestions()
+        if recovered_ingestions > 0:
+            logger.info("[STARTUP] Recovered %d interrupted crawler ingestion task(s).", recovered_ingestions)
+    except SQLAlchemyError as e:
+        logger.warning("[STARTUP] Interrupted crawler ingestion recovery: %s", e)
+
     # Recover any documents left in PROCESSING state past STUCK_MINUTES from previous process shutdown
     try:
         from api.repositories.document import DocumentRepository
@@ -76,11 +85,26 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.is_healthy = True
     logger.info("[STARTUP] %s ready (env=%s, debug=%s).", settings.PROJECT_NAME, settings.ENVIRONMENT, settings.DEBUG)
 
+    scheduler_task: asyncio.Task[None] | None = None
+    if settings.CRAWLER_SCHEDULER_ENABLED:
+        from api.services.crawler.scheduler import CrawlScheduler
+
+        scheduler_task = asyncio.create_task(CrawlScheduler().run(), name="crawler-scheduler")
+        app.state.crawler_scheduler_task = scheduler_task
+
     # Yield control to FastAPI request handling
     yield
 
     # 2. Shutdown phase
     app.state.is_healthy = False
+    if scheduler_task is not None:
+        scheduler_task.cancel()
+        try:
+            await scheduler_task
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            logger.exception("[SHUTDOWN] Crawler scheduler stopped with an error.")
     try:
         from api.core.providers import close_providers
         await close_providers()

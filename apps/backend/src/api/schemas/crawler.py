@@ -1,4 +1,6 @@
+from typing import Literal
 from uuid import UUID
+
 from pydantic import BaseModel, Field
 
 
@@ -20,10 +22,25 @@ class ApproveQueueRequest(BaseModel):
     approve_all: bool = Field(default=False, description="Approve all discovered URLs in the file")
 
 
+class SelectedCrawlMedia(BaseModel):
+    kind: Literal["document", "image"]
+    file_name: str = Field(..., min_length=1, max_length=255)
+
+
 class IngestSessionRequest(BaseModel):
     session_id: str | None = Field(default=None, description="Session ID to ingest")
     page_hash: str | None = Field(default=None, description="Specific page hash to ingest")
     category_id: UUID | None = Field(default=None, description="Category ID to assign")
+    auto_publish: bool = Field(default=False, description="Index vectors into Qdrant immediately")
+    selected_media: list[SelectedCrawlMedia] | None = Field(
+        default=None,
+        max_length=100,
+        description="Specific downloaded page attachments to ingest; omitted means documents only.",
+    )
+
+
+class BackgroundIngestRequest(BaseModel):
+    category_id: UUID | None = Field(default=None, description="Optional category ID to assign")
     auto_publish: bool = Field(default=False, description="Index vectors into Qdrant immediately")
 
 
