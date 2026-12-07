@@ -70,7 +70,7 @@ The application leverages Next.js **Route Groups `(...)`** to isolate layouts, u
 | **Admin** | `/admin/users` | `(admin)/admin/layout.tsx` | User management table, search, filtering, account activation/lock |
 | **Admin** | `/admin/documents` | `(admin)/admin/layout.tsx` | Regulatory document repository, PDF/DOCX vector extraction modal |
 | **Admin** | `/admin/documents/[id]` | `(admin)/admin/layout.tsx` | Extracted chunk inspector, metadata editor |
-| **Admin** | `/admin/crawler` | `(admin)/admin/layout.tsx` | Crawler source URL registry, ingestion job triggering |
+| **Admin** | `/admin/crawler` | `(admin)/admin/layout.tsx` | Guided one-off/list collection with review, scheduled sources, and session history |
 | **Admin** | `/admin/profile` | `(admin)/admin/layout.tsx` | Super Admin account overview & administrator password management |
 
 ---

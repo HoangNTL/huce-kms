@@ -126,12 +126,14 @@ apps/web/src/features/
 │
 ├── crawler/                          # Web Crawler Source & Job Feature
 │   ├── components/
-│   │   ├── crawl-source-table.tsx    # Crawl target source URL table
-│   │   ├── crawl-source-modal.tsx    # Create/edit crawl source modal
-│   │   ├── crawl-job-list.tsx        # Crawl job execution progress table
-│   │   └── crawl-job-controls.tsx    # Job controls: start, pause, resume crawl tasks
+│   │   ├── collection-tab.tsx        # Guided single-URL or list discovery/review workflow
+│   │   ├── direct-crawl-tab.tsx      # Crawl one URL
+│   │   ├── discovery-tab.tsx         # Find and select URLs from a listing, sitemap, or feed
+│   │   ├── queue-tab.tsx             # Review approved URLs and start a crawl session
+│   │   ├── sessions-tab.tsx          # Session history and recovery actions
+│   │   └── sources-tab.tsx           # Managed sources and schedule settings
 │   └── services/
-│       └── crawler-service.ts        # API integration: /crawler/sources, /crawler/jobs...
+│       └── crawler-service.ts        # API integration for crawler workflows
 │
 ├── users/                            # User Administration Feature
 │   ├── components/

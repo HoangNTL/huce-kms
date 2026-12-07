@@ -356,6 +356,20 @@ flowchart LR
     Serve --> SetUnhealthy
 ```
 
+### 12.3. Managed Crawler Sources & Scheduler
+- Administrators manage crawl sources through `/api/v1/crawler/sources` and read aggregate crawl metrics from `/api/v1/crawler/metrics`.
+- The in-process scheduler is started and awaited/cancelled by FastAPI lifespan. PostgreSQL claims each due source in a short transaction with `FOR UPDATE SKIP LOCKED`; a renewable `claimed_until` lease plus per-claim token fences stale workers and prevents duplicate dispatch across workers.
+- Schedules use five numeric cron fields (`minute hour day-of-month month weekday`) in UTC. Sunday is `0` or `7`; when both day-of-month and weekday are restricted, either may match.
+- `crawl_depth=1` discovers URLs from the configured source page. Every additional depth discovers from the preceding level's discovered pages. The aggregate discovered URL list is capped by `CRAWLER_MAX_URLS_PER_SESSION`.
+- Scheduled sessions carry `crawl_source_id` and run directly from discovered URLs; they do not consume or clear the shared approved-review queue.
+- Direct, queued, and scheduled crawl results remain outside the knowledge index until an administrator reviews and explicitly saves each page. Downloaded PDFs and images are selected by default and can be deselected; selected images are stored as assets of the parent document and eligible scans may be OCR-processed.
+- Administrators can remove an individual image asset through `/api/v1/documents/{document_id}/assets/{file_name}`; the service constrains deletion to that document's own asset directory.
+
+### 12.4. Upload Review Before Indexing
+- The admin upload UI accepts up to five files per review batch, with a 50 MB per-file limit. Supported formats are PDF, TXT, MD, DOCX, XLSX, JPG/JPEG, PNG, and WEBP.
+- Each selected file is parsed (and OCR-processed for images/scanned pages) through `/api/v1/documents/preview-upload` before it is stored as a document. The preview response contains extracted page text and does not create a document record or vector index.
+- Administrators review the extracted text, edit the title/category, and select which files to keep. Only after explicit confirmation does the UI call `/api/v1/documents/upload` for selected files; that endpoint stores each file and queues background indexing.
+
 ---
 
 ## 13. Existing Limitations & Resolved Milestones
